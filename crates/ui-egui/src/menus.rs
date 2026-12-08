@@ -15,6 +15,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.dock.reset", "Reset Panel Layout", "Window > Reset Panel Layout", None),
     ("window.mix", "Mix", "Window > Mix", Some("Cmd+=")),
     ("window.edit", "Edit", "Window > Edit", Some("Cmd+=")),
+    ("window.beat", "Beat", "", None),
     ("window.toggle_mix_edit", "Toggle Mix/Edit", "", Some("Cmd+=")),
     ("window.mix_separate", "Mix in Separate Window", "", None),
     ("window.transport", "Transport", "Window > Transport", Some("Cmd+1")),
@@ -331,6 +332,10 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                 }
                                 if root.path == "Window" {
                                     ui.separator();
+                                    if ui.button("Beat (channel rack and playlist)").clicked() {
+                                        let _ = run_ui_command(app, "window.beat", &json!({}));
+                                        ui.close();
+                                    }
                                     let mut separate = app.ui.mix_separate;
                                     if ui
                                         .checkbox(&mut separate, crate::localization::text("Mix in Separate Window"))
@@ -345,12 +350,24 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                         });
                     });
                 }
+                // Beat mode is one click away from the Studio and Mix windows.
+                if app.ui.window != MainWindow::Beat || app.ui.mix_separate {
+                    ui.add_space(12.0);
+                    let beat = egui::Button::new(egui::RichText::new("Beat").color(egui::Color32::WHITE).strong())
+                        .fill(egui::Color32::from_rgb(108, 79, 224))
+                        .corner_radius(6);
+                    if ui.add(beat).on_hover_text("Channel rack, step sequencer and playlist (F5 from the Mixer)").clicked() {
+                        let _ = run_ui_command(app, "window.beat", &json!({}));
+                    }
+                }
                 let title = format!(
                     "{}{}  —  {}",
                     app.engine.session().name,
                     if app.engine.is_dirty() { " *" } else { "" },
-                    if app.ui.window == MainWindow::Edit || app.ui.mix_separate {
-                        crate::localization::text("Edit")
+                    if app.ui.mix_separate || app.ui.window == MainWindow::Edit {
+                        "Studio"
+                    } else if app.ui.window == MainWindow::Beat {
+                        "Beat"
                     } else {
                         crate::localization::text("Mix")
                     }
@@ -467,6 +484,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("view.main_counter") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.main_counter.id() == r),
         Some("window.mix") => app.ui.window == MainWindow::Mix,
         Some("window.edit") => app.ui.window == MainWindow::Edit,
+        Some("window.beat") => app.ui.window == MainWindow::Beat,
         Some("window.track_list") => app.ui.show_tracks_list,
         Some("window.clip_list_view") | Some("window.clip_list") => app.ui.show_clip_list,
         Some("window.narrow_mix") => app.ui.narrow_mix,
@@ -706,6 +724,10 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.edit" => {
             app.ui.window = MainWindow::Edit;
             json!({"window": "edit"})
+        }
+        "window.beat" => {
+            app.ui.window = MainWindow::Beat;
+            json!({"window": "beat"})
         }
         "window.toggle_mix_edit" => {
             if app.ui.mix_separate {

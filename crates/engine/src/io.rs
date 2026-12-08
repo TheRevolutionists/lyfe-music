@@ -186,7 +186,9 @@ impl Drop for SessionLimit {
 /// Refuses the session `name` of `len` bytes when it is larger than [`session_limit`]: too large
 /// to open, or, when `saving`, to save.
 pub(crate) fn session_size(name: impl std::fmt::Display, len: u64, saving: bool) -> Result<()> {
-    craft_scraft_format::check_session_size(&name.to_string(), len, session_limit(), saving).map_err(|error| EngineError::Io(error.to_string()))
+    craft_scraft_format::check_session_size(&name.to_string(), len, session_limit(), saving)
+        // The shared format library names the app it was written for; say ours.
+        .map_err(|error| EngineError::Io(error.to_string().replace("SoundCraft", "Lyfe Music")))
 }
 
 /// [`read_text`] for a session file: refused, unread, past [`session_limit`].

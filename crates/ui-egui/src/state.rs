@@ -3,6 +3,8 @@
 pub enum MainWindow {
     Edit,
     Mix,
+    /// Beat mode: channel rack, step sequencer and pattern playlist.
+    Beat,
 }
 
 /// Drag-and-drop payload: an audio file (source id) dragged from the Clip List.

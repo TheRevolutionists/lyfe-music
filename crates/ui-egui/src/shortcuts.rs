@@ -240,6 +240,16 @@ fn fixed(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             cycle_edit_mode(app);
             true
         }
+        // Outside the Edit window the F-keys switch windows, as in pattern-based DAWs:
+        // F5 Beat (playlist and channel rack), F7 Studio (Edit), F9 Mixer.
+        Key::F5 | Key::F7 | Key::F9 if plain && app.ui.window != MainWindow::Edit && !app.ui.mix_separate => {
+            app.ui.window = match key {
+                Key::F5 => MainWindow::Beat,
+                Key::F7 => MainWindow::Edit,
+                _ => MainWindow::Mix,
+            };
+            true
+        }
         Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 if plain => {
             let _ = app.run("edit.tool", json!({"tool": tool_key(app, key)}));
             true

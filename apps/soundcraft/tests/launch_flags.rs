@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 
 /// Nextest archives relocate binaries; plain Cargo keeps the compile-time path valid.
 fn soundcraft_binary() -> std::ffi::OsString {
-    std::env::var_os("NEXTEST_BIN_EXE_soundcraft").unwrap_or_else(|| env!("CARGO_BIN_EXE_soundcraft").into())
+    std::env::var_os("NEXTEST_BIN_EXE_soundcraft").unwrap_or_else(|| env!("CARGO_BIN_EXE_lyfe-music").into())
 }
 
 fn soundcraft(args: &[&str], control_port: &str) -> Output {

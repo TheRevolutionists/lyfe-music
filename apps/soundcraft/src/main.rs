@@ -361,7 +361,8 @@ fn main() -> eframe::Result {
     }
 
     let engine = if demo { soundcraft_engine::demo::demo_engine() } else { Engine::default() };
-    let prefs = load_prefs(&env).unwrap_or_default();
+    // A first run (no saved settings) opens in Beat mode: a playable beat, ready to change.
+    let prefs = load_prefs(&env).unwrap_or_else(|| UiState { window: soundcraft_ui_egui::MainWindow::Beat, ..UiState::default() });
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(os_window::name_for(os_window::identity()))

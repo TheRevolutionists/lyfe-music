@@ -27,16 +27,35 @@ The 0.3 Lyfe Music (ChatGPT's step sequencer, piano roll, instruments, stems and
 | 11. Lyfe Synch UI polish | Missing: Beginner/Standard/Pro modes, onboarding, command palette, Lyfe theme |
 | 12. Release 1.0 | Later |
 
-## Next milestone: Beat mode
+## Done: Beat mode (Lyfe Music 0.22)
 
-The first Lyfe-only milestone, and the one that makes this an FL-style DAW:
+The Beat window (opens first; F5 from the Mixer; the purple **Beat** button on the menu bar):
 
-1. **Channel Rack**: channels (sampler or instrument), volume, pan, mute, solo, mixer routing, colours.
-2. **Step sequencer**: 1–64 steps per channel, per-step velocity and pitch, swing, fill and shift tools.
-3. **Patterns**: unlimited patterns per project, named and coloured, clone, play in a loop.
-4. **Pattern clips**: patterns placed on the existing timeline as clips; editing a pattern updates every clip.
-5. **Starter kit**: the 0.3 synthesized drum sounds, so a new project plays a beat immediately.
-6. **Beat workspace**: one click switches the window to rack + pattern view.
+- **Channel rack** with a step sequencer: 1–128 steps per pattern, per-step velocity (wheel) and
+  pitch (Shift+wheel), paint by dragging, fill every 1/2/4/8 steps, shift, clear, mute (click the
+  light) and solo (right-click it), pan and volume knobs, rename, change sound, delete.
+- **Sounds**: Drum Synth voices (kick, snare, clap, hats, toms, crash, ride), a synth, and the
+  Sampler. Drop audio files on the rack to make sample channels.
+- **Piano roll** for synth and sample channels: draw, move, resize and delete notes; note length;
+  scale highlighting; chord stamp (major, minor, seventh); the channel's steps shown as ghosts.
+- **Patterns**: list, new, clone, rename, colour, delete; Pattern mode loops the one you edit.
+- **Playlist**: click to place the current pattern, drag to move, Ctrl+drag to copy,
+  right-click to remove, click the ruler to jump there, Ctrl+wheel to zoom; Song mode plays it.
+- **Swing**, tempo, a mixer strip per channel with meters, and **Export** (the whole song through
+  the Bounce dialog).
+- **Templates**: Trap, House, Boom Bap, Lo-fi and Afrobeats starter beats.
+- Every edit is one Undo step; beats save and autosave inside the project.
 
-Engine rule from the spec: nothing on the audio thread allocates, locks, logs or touches disk.
-Each feature ships with tests, undo, and project save/load.
+How it works: `crates/engine/src/beat.rs` keeps the beat in the session and writes it as MIDI
+clips on one Instrument track per channel, so the mixer, plugins, bounce and recording all apply.
+UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_tests.rs`.
+
+## Next milestones
+
+1. **Sound**: the 808 Engine (sub bass with glide), a preset browser, sample browser (kicks, 808s by
+   key/BPM), slide notes in the piano roll, per-step note length.
+2. **Playlist+**: audio and automation clips on playlist lanes, clip length (cut a pattern short or
+   loop it), markers, multiple arrangements.
+3. **Recording**: choosing the audio interface and buffer size, MIDI from a keyboard into patterns.
+4. **Lyfe polish**: Beginner/Standard/Pro modes, onboarding ("first beat in 5 minutes"), command
+   palette, translations of the Beat window.
