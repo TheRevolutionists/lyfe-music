@@ -119,7 +119,7 @@ impl Bass808 {
     }
 
     fn hold(&mut self, note: u8) {
-        self.release_key(note);
+        // Each overlapping note-on owns a note-off, including repeated pitches.
         if self.held_len == HELD {
             self.held.copy_within(1.., 0);
             self.held_len -= 1;
@@ -337,17 +337,34 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_repeated_key_holds_until_both_notes_end() {
+        let mut b = prepared();
+        b.note_on(0, 36, 127);
+        b.note_on(240, 36, 110);
+        b.note_off(480, 36);
+        let x = run(&mut b, 6400);
+        assert!(peak(&x[5000..]) > 0.1);
+        b.note_off(0, 36);
+        let x = run(&mut b, 9600);
+        assert!(peak(&x[9000..]) < 1e-4);
+    }
+
+    #[test]
     fn punch_starts_above_the_note() {
-        // Count the cycles in the first 40 ms with and without punch.
-        let cycles = |punch: f32| {
-            let mut b = Bass808::new();
-            b.prepare(48_000.0, 4800, 1);
+        // Measure the initial half-cycle from the phase reset. At C2 a
+        // half-cycle count in a short fixed window rounds away most of the sweep.
+        let periods = |punch| {
+            let mut b = prepared();
             b.set_param("punch", punch);
-            b.set_param("drive", 0.0);
             b.note_on(0, 36, 127);
-            let x = run(&mut b, 1920);
-            x.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count()
+            let x = run(&mut b, 9600);
+            let crossings: Vec<_> = x.windows(2).enumerate().filter(|(_, w)| w[0] > 0.0 && w[1] <= 0.0).map(|(i, _)| i).collect();
+            let last = crossings.len() - 1;
+            (crossings[0] + 1, crossings[last] - crossings[last - 1])
         };
-        assert!(cycles(100.0) > cycles(0.0) + 2, "{} vs {}", cycles(100.0), cycles(0.0));
+        let plain = periods(0.0);
+        let punched = periods(100.0);
+        assert!(punched.0 < plain.0 * 3 / 4, "{punched:?} vs {plain:?}");
+        assert!(punched.1.abs_diff(plain.1) <= 2);
     }
 }

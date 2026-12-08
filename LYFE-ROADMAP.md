@@ -20,9 +20,9 @@ The 0.3 Lyfe Music (ChatGPT's step sequencer, piano roll, instruments, stems and
 | 4. Playlist | Partly: linear tracks, clips, markers, tempo. Missing: pattern clips, multiple arrangements |
 | 5. Mixer | Mostly there: inserts, sends, sidechain, metering, effects |
 | 6. Recording | Mostly there: audio recording, take playlists. Missing: MIDI recording from a controller |
-| 7. Synths | Partly: built-in synths and sampler. Missing: 808 Engine, Flow Synth macro instrument, preset browser |
+| 7. Synths | Partly: 808 Bass, subtractive synth, sampler and rack presets. Missing: Flow Synth macro instrument |
 | 8. Automation and controllers | Mostly there: automation. Missing: link-to-controller, MPE |
-| 9. Plugins and browser | Mostly there: VST3/CLAP/AU hosting. Missing: smart sample browser (kicks, 808s, by key/BPM) |
+| 9. Plugins and browser | Mostly there: VST3/CLAP/AU hosting. folder-based sample browser with filename key/BPM tags; audio analysis remains open |
 | 10. Audio editor and stretch | Partly: time stretch/warp. Missing: pitch correction, Slice Lab |
 | 11. Lyfe Synch UI polish | Missing: Beginner/Standard/Pro modes, onboarding, command palette, Lyfe theme |
 | 12. Release 1.0 | Later |
@@ -50,12 +50,17 @@ How it works: `crates/engine/src/beat.rs` keeps the beat in the session and writ
 clips on one Instrument track per channel, so the mixer, plugins, bounce and recording all apply.
 UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_tests.rs`.
 
+## Beat sounds in 0.23
+
+- Choose **Add channel → 808 Bass**, or start a **Trap** template for a bassline with a slide.
+- Right-click a step to set its gate length. On an 808 step, **Slide into this step** connects it to the previous note. In the 808 piano roll enable **Draw slide notes**, or Shift-right-click an existing note. Slide notes have a diagonal mark.
+- Right-click an 808, synth or drum channel name and choose **Sound presets** to change its tone.
+- Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
+
 ## Next milestones
 
-1. **Sound**: the 808 Engine (sub bass with glide), a preset browser, sample browser (kicks, 808s by
-   key/BPM), slide notes in the piano roll, per-step note length.
-2. **Playlist+**: audio and automation clips on playlist lanes, clip length (cut a pattern short or
+1. **Playlist+**: audio and automation clips on playlist lanes, clip length (cut a pattern short or
    loop it), markers, multiple arrangements.
-3. **Recording**: choosing the audio interface and buffer size, MIDI from a keyboard into patterns.
-4. **Lyfe polish**: Beginner/Standard/Pro modes, onboarding ("first beat in 5 minutes"), command
+2. **Recording**: choosing the audio interface and buffer size, MIDI from a keyboard into patterns.
+3. **Lyfe polish**: Beginner/Standard/Pro modes, onboarding ("first beat in 5 minutes"), command
    palette, translations of the Beat window.

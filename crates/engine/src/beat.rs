@@ -53,19 +53,25 @@ pub const PATTERN_COLORS: [[u8; 3]; 12] = [
 pub enum Sound {
     /// One voice of the built-in Drum Synth, by its General-MIDI-style note (36 kick, 38 snare,
     /// 39 clap, 42 closed hat, 46 open hat, 45/48/50 toms, 49 crash, 51 ride).
-    Drum { note: u8 },
+    Drum {
+        note: u8,
+    },
     /// The built-in Sampler playing an imported sample one-shot. The sample lives on the track's
     /// Sampler insert.
     Sample,
     /// The built-in subtractive synth, playing `root` plus each step's pitch offset.
-    Synth { root: u8 },
+    Synth {
+        root: u8,
+    },
+    Bass808,
 }
 
 impl Sound {
-    fn plugin(&self) -> &'static str {
+    pub fn plugin(&self) -> &'static str {
         match self {
             Sound::Drum { .. } => "drum_synth",
             Sound::Sample => "sampler",
+            Sound::Bass808 => "bass_808",
             Sound::Synth { .. } => "subtractive_synth",
         }
     }
@@ -75,6 +81,7 @@ impl Sound {
         let base = match self {
             Sound::Drum { note } => return *note,
             Sound::Sample => 60,
+            Sound::Bass808 => 36,
             Sound::Synth { root } => *root,
         };
         (i16::from(base) + i16::from(pitch)).clamp(0, 127) as u8
@@ -106,11 +113,16 @@ pub struct Step {
     /// Semitones from the channel's root (pitched sounds only).
     #[serde(default)]
     pub pitch: i8,
+    /// Gate length in ticks; zero preserves the original short step.
+    #[serde(default)]
+    pub length: u32,
+    #[serde(default)]
+    pub slide: bool,
 }
 
 impl Default for Step {
     fn default() -> Self {
-        Step { on: false, vel: 100, pitch: 0 }
+        Step { on: false, vel: 100, pitch: 0, length: 0, slide: false }
     }
 }
 
@@ -125,6 +137,8 @@ pub struct PNote {
     pub key: u8,
     /// Velocity 1..=127.
     pub vel: u8,
+    #[serde(default)]
+    pub slide: bool,
 }
 
 /// A pattern: every channel's steps for a few bars.
@@ -209,7 +223,16 @@ pub struct Beat {
 
 impl Default for Beat {
     fn default() -> Self {
-        Beat { version: VERSION, channels: Vec::new(), patterns: Vec::new(), placements: Vec::new(), current: 0, song_mode: false, swing: 0.0, next_id: 1 }
+        Beat {
+            version: VERSION,
+            channels: Vec::new(),
+            patterns: Vec::new(),
+            placements: Vec::new(),
+            current: 0,
+            song_mode: false,
+            swing: 0.0,
+            next_id: 1,
+        }
     }
 }
 
@@ -357,7 +380,7 @@ impl Beat {
                 && index < v.len()
             {
                 let start = note.start.min(end.saturating_sub(1));
-                v[index] = PNote { start, len: note.len.clamp(1, end - start), key: note.key.min(127), vel: note.vel.clamp(1, 127) };
+                v[index] = PNote { start, len: note.len.clamp(1, end - start), key: note.key.min(127), vel: note.vel.clamp(1, 127), ..note };
             }
         }
     }
@@ -411,7 +434,14 @@ impl Beat {
 /// somehow empty after a push: fall back to a fresh pattern rather than panic.
 fn unreachable_pattern(patterns: &mut Vec<Pattern>) -> &mut Pattern {
     if patterns.is_empty() {
-        patterns.push(Pattern { id: 1, name: "Pattern 1".into(), color: PATTERN_COLORS[0], steps: STEPS_PER_BAR, rows: BTreeMap::new(), notes: BTreeMap::new() });
+        patterns.push(Pattern {
+            id: 1,
+            name: "Pattern 1".into(),
+            color: PATTERN_COLORS[0],
+            steps: STEPS_PER_BAR,
+            rows: BTreeMap::new(),
+            notes: BTreeMap::new(),
+        });
     }
     let last = patterns.len() - 1;
     &mut patterns[last]
@@ -504,19 +534,35 @@ fn channel_notes(p: &Pattern, c: &Channel, swing: f32) -> Vec<Note> {
                 .collect()
         })
         .unwrap_or_default();
-    let row = match p.rows.get(&c.id) {
-        Some(r) => r,
-        None => return out,
-    };
+    let row = p.rows.get(&c.id).map(Vec::as_slice).unwrap_or_default();
+    let mut slides: Vec<i64> =
+        p.notes.get(&c.id).into_iter().flatten().filter(|n| n.slide && i64::from(n.start) < end).map(|n| i64::from(n.start)).collect();
     let push = (f64::from(swing.clamp(0.0, 1.0)) * STEP_TICKS as f64 / 3.0).round() as i64;
-    out.extend(row.iter()
-        .take(usize::from(p.steps))
-        .enumerate()
-        .filter(|(_, s)| s.on)
-        .map(|(i, s)| {
-            let start = i as i64 * STEP_TICKS + if i % 2 == 1 { push } else { 0 };
-            Note { pitch: c.sound.note(s.pitch), velocity: s.vel.clamp(1, 127), release_velocity: 64, channel: 0, start, length: STEP_TICKS - 10 }
-        }));
+    out.extend(row.iter().take(usize::from(p.steps)).enumerate().filter(|(_, s)| s.on).map(|(i, s)| {
+        let start = i as i64 * STEP_TICKS + if i % 2 == 1 { push } else { 0 };
+        if s.slide {
+            slides.push(start);
+        }
+        let gate = if s.length == 0 { STEP_TICKS - 10 } else { i64::from(s.length) };
+        Note {
+            pitch: c.sound.note(s.pitch),
+            velocity: s.vel.clamp(1, 127),
+            release_velocity: 64,
+            channel: 0,
+            start,
+            length: gate.min(end - start).max(1),
+        }
+    }));
+    if matches!(c.sound, Sound::Bass808) {
+        out.sort_by_key(|n| n.start);
+        for start in slides {
+            let index = out.partition_point(|n| n.start < start);
+            if let Some(prev) = index.checked_sub(1).and_then(|i| out.get_mut(i)) {
+                // A short overlap leaves both keys held when the destination starts.
+                prev.length = start - prev.start + 1;
+            }
+        }
+    }
     out
 }
 
@@ -546,11 +592,7 @@ pub fn compile(s: &mut Session, b: &mut Beat) {
         }
     }
     let swing = b.swing;
-    let runs: Vec<(u64, u32)> = if b.song_mode {
-        b.placements.iter().map(|p| (p.pattern, p.bar)).collect()
-    } else {
-        vec![(b.current, 0)]
-    };
+    let runs: Vec<(u64, u32)> = if b.song_mode { b.placements.iter().map(|p| (p.pattern, p.bar)).collect() } else { vec![(b.current, 0)] };
     for (pattern, bar) in runs {
         let Some(p) = b.pattern(pattern) else { continue };
         let range = bar_range(s, bar, p.bars());
@@ -604,7 +646,7 @@ pub fn starter() -> Beat {
     b.current = p;
     let on = |pat: &mut Pattern, ch: u64, steps: &[usize], vel: u8| {
         for &i in steps {
-            pat.row_mut(ch)[i] = Step { on: true, vel, pitch: 0 };
+            pat.row_mut(ch)[i] = Step { on: true, vel, pitch: 0, ..Step::default() };
         }
     };
     if let Some(pat) = b.pattern_mut(p) {
@@ -614,7 +656,7 @@ pub fn starter() -> Beat {
         on(pat, ids[4], &[14], 70);
         // Bass follows the kick: root, then up a fifth, then the octave.
         for (i, pitch) in [(0usize, 0i8), (7, 0), (10, 7), (14, 12)] {
-            pat.row_mut(ids[5])[i] = Step { on: true, vel: 100, pitch };
+            pat.row_mut(ids[5])[i] = Step { on: true, vel: 100, pitch, ..Step::default() };
         }
     }
     b.place(p, 0, 0);
@@ -638,18 +680,16 @@ pub fn template(name: &str) -> Option<(Beat, f64)> {
     let mut b = Beat::default();
     starter_channels(&mut b);
     let ids: Vec<u64> = b.channels.iter().map(|c| c.id).collect();
+    if name == "Trap" {
+        b.channels[5].sound = Sound::Bass808;
+        b.channels[5].name = "808 Bass".into();
+    }
     let (kick, clap, snare, hat, open, bass) = (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]);
     // (channel, steps, velocity) for the main groove; the variation adds a fill.
     type Hits = Vec<(u64, Vec<usize>, u8)>;
     let (main, bass_line, swing): (Hits, Vec<(usize, i8)>, f32) = match name {
         "Trap" => (
-            vec![
-                (kick, vec![0, 7, 10], 120),
-                (snare, vec![8], 110),
-                (clap, vec![8], 90),
-                (hat, (0..16).collect(), 70),
-                (open, vec![14], 60),
-            ],
+            vec![(kick, vec![0, 7, 10], 120), (snare, vec![8], 110), (clap, vec![8], 90), (hat, (0..16).collect(), 70), (open, vec![14], 60)],
             vec![(0, 0), (7, 0), (10, 3), (14, -2)],
             0.0,
         ),
@@ -679,11 +719,11 @@ pub fn template(name: &str) -> Option<(Beat, f64)> {
         p.name = "Main".into();
         for (ch, steps, vel) in &main {
             for &i in steps {
-                p.row_mut(*ch)[i] = Step { on: true, vel: *vel, pitch: 0 };
+                p.row_mut(*ch)[i] = Step { on: true, vel: *vel, pitch: 0, ..Step::default() };
             }
         }
         for &(i, pitch) in &bass_line {
-            p.row_mut(bass)[i] = Step { on: true, vel: 100, pitch };
+            p.row_mut(bass)[i] = Step { on: true, vel: 100, pitch, slide: name == "Trap" && i == 10, ..Step::default() };
         }
     }
     let v = b.add_pattern(Some(a));
@@ -691,7 +731,7 @@ pub fn template(name: &str) -> Option<(Beat, f64)> {
         p.name = "Fill".into();
         // A snare/clap roll over the last beat.
         for i in [12, 13, 14, 15] {
-            p.row_mut(snare)[i] = Step { on: true, vel: 70 + (i as u8 - 12) * 15, pitch: 0 };
+            p.row_mut(snare)[i] = Step { on: true, vel: 70 + (i as u8 - 12) * 15, pitch: 0, ..Step::default() };
         }
     }
     for bar in 0..8 {

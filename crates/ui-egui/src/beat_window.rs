@@ -5,6 +5,9 @@
 //! Bottom: a mixer strip per channel. All data is [`soundcraft_engine::beat`]; this file only
 //! draws it and turns clicks into edits (each one undoable).
 
+#[path = "beat_samples.rs"]
+mod samples;
+
 use crate::{MainWindow, SoundApp};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
@@ -39,7 +42,10 @@ const LANE_HEAD_W: f32 = 84.0;
 const RULER_H: f32 = 24.0;
 /// These views handle drags themselves (painting steps, moving clips and notes): never scroll on drag,
 /// even on a touch screen.
-const NO_DRAG_SCROLL: egui::containers::scroll_area::ScrollSource = egui::containers::scroll_area::ScrollSource { drag: egui::containers::scroll_area::DragScroll::Never, ..egui::containers::scroll_area::ScrollSource::ALL };
+const NO_DRAG_SCROLL: egui::containers::scroll_area::ScrollSource = egui::containers::scroll_area::ScrollSource {
+    drag: egui::containers::scroll_area::DragScroll::Never,
+    ..egui::containers::scroll_area::ScrollSource::ALL
+};
 
 /// Drum Synth voices offered when adding or changing a channel.
 const DRUM_VOICES: &[(&str, u8)] = &[
@@ -80,6 +86,8 @@ struct View {
     scale: (u8, u8),
     /// Piano roll: chord stamp (0 single note, 1 major, 2 minor, 3 seventh).
     chord: u8,
+    slide: bool,
+    browser: samples::Browser,
 }
 
 /// The cached Beat and the session revision it was read at.
@@ -155,9 +163,12 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
             });
         }
         Some(b) => {
-            egui::Panel::bottom("beat_mixer").exact_size(176.0).frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::same(8))).show(ui, |ui| {
-                mixer_strip(app, ui, &b, &mut actions);
-            });
+            egui::Panel::bottom("beat_mixer").exact_size(176.0).frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::same(8))).show(
+                ui,
+                |ui| {
+                    mixer_strip(app, ui, &b, &mut actions);
+                },
+            );
             let rack = egui::Panel::left("beat_rack")
                 .resizable(true)
                 .default_size(rack_width(&b))
@@ -167,15 +178,16 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                     channel_rack(app, ui, &b, &mut view, &mut actions);
                 });
             claim_sample_drops(app, &ctx, rack.response.rect, &mut actions);
-            egui::Panel::left("beat_patterns")
-                .exact_size(170.0)
-                .frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::same(8)))
-                .show(ui, |ui| {
+            egui::Panel::left("beat_patterns").exact_size(170.0).frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::same(8))).show(
+                ui,
+                |ui| {
                     pattern_list(ui, &b, &mut view, &mut actions);
-                });
+                },
+            );
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(ui, |ui| {
                 playlist(app, ui, &b, &mut view, &mut actions);
             });
+            view.browser.show(app, &ctx, &mut actions);
             piano_roll(&ctx, &b, &mut view, &mut actions);
         }
     }
@@ -340,7 +352,13 @@ fn pill(ui: &mut Ui, text: &str, on: bool, color: Color32) -> egui::Response {
     let size = vec2(galley.size().x + 22.0, 30.0);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let hover = resp.hovered();
-    let fill = if on { color } else if hover { CARD_HI } else { CARD };
+    let fill = if on {
+        color
+    } else if hover {
+        CARD_HI
+    } else {
+        CARD
+    };
     ui.painter().rect_filled(r, CornerRadius::same(8), fill);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, if on { Color32::WHITE } else { TEXT });
     resp
@@ -348,7 +366,13 @@ fn pill(ui: &mut Ui, text: &str, on: bool, color: Color32) -> egui::Response {
 
 fn icon_button(ui: &mut Ui, glyph: &str, on: bool, color: Color32, tip: &str) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(36.0, 30.0), Sense::click());
-    let fill = if on { color } else if resp.hovered() { CARD_HI } else { CARD };
+    let fill = if on {
+        color
+    } else if resp.hovered() {
+        CARD_HI
+    } else {
+        CARD
+    };
     ui.painter().rect_filled(r, CornerRadius::same(8), fill);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), if on { Color32::WHITE } else { TEXT });
     resp.on_hover_text(tip)
@@ -438,16 +462,19 @@ fn pattern_picker(ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
     let current = b.pattern(b.current);
     let name = current.map_or_else(|| "Pattern".to_string(), |p| p.name.clone());
     let label = ui.label(egui::RichText::new("Pattern").color(DIM));
-    egui::ComboBox::from_id_salt("beat_pattern_pick").selected_text(name).width(140.0).show_ui(ui, |ui| {
-        for p in &b.patterns {
-            let id = p.id;
-            if ui.selectable_label(p.id == b.current, &p.name).clicked() {
-                actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
+    egui::ComboBox::from_id_salt("beat_pattern_pick")
+        .selected_text(name)
+        .width(140.0)
+        .show_ui(ui, |ui| {
+            for p in &b.patterns {
+                let id = p.id;
+                if ui.selectable_label(p.id == b.current, &p.name).clicked() {
+                    actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
+                }
             }
-        }
-    })
-    .response
-    .labelled_by(label.id);
+        })
+        .response
+        .labelled_by(label.id);
     if icon_button(ui, "+", false, CARD, "New pattern").clicked() {
         actions.push(Action::Edit(
             "New Pattern",
@@ -524,6 +551,9 @@ fn channel_rack(app: &mut SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, acti
         }
         ui.add_space(6.0);
         add_channel_button(ui, actions);
+        if ui.button("Sample browser…").clicked() {
+            view.browser.open = true;
+        }
     });
 }
 
@@ -547,7 +577,16 @@ fn current_step(app: &SoundApp, b: &Beat, p: &Pattern) -> Option<usize> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn channel_row(app: &mut SoundApp, ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>, view: &mut View, actions: &mut Vec<Action>) {
+fn channel_row(
+    app: &mut SoundApp,
+    ui: &mut Ui,
+    b: &Beat,
+    p: &Pattern,
+    c: &Channel,
+    playing: Option<usize>,
+    view: &mut View,
+    actions: &mut Vec<Action>,
+) {
     let track = c.track.map(TrackId);
     let mixer = track.and_then(|t| app.engine.session().track(t)).map(|t| t.mixer.clone());
     ui.horizontal(|ui| {
@@ -556,7 +595,13 @@ fn channel_row(app: &mut SoundApp, ui: &mut Ui, b: &Beat, p: &Pattern, c: &Chann
         let muted = mixer.as_ref().is_some_and(|m| m.mute);
         let solo = mixer.as_ref().is_some_and(|m| m.solo);
         let (r, resp) = ui.allocate_exact_size(vec2(14.0, STEP_H), Sense::click());
-        let led = if solo { Color32::from_rgb(240, 200, 60) } else if muted { LINE } else { PLAY };
+        let led = if solo {
+            Color32::from_rgb(240, 200, 60)
+        } else if muted {
+            LINE
+        } else {
+            PLAY
+        };
         ui.painter().circle_filled(r.center(), 5.0, led);
         let resp = resp.on_hover_text("Click: mute · Right-click: solo");
         if let Some(t) = track {
@@ -644,6 +689,7 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
     let tag = match c.sound {
         Sound::Drum { .. } => "",
         Sound::Sample => "SMP",
+        Sound::Bass808 => "808",
         Sound::Synth { .. } => "SYN",
     };
     ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &c.name, FontId::proportional(13.0), TEXT);
@@ -674,6 +720,10 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
                 }
             }
             ui.separator();
+            if ui.button("808 Bass").clicked() {
+                actions.push(Action::Edit("Channel Sound", Box::new(move |b| set_sound(b, id, Sound::Bass808))));
+                ui.close();
+            }
             if ui.button("Synth").clicked() {
                 actions.push(Action::Edit("Channel Sound", Box::new(move |b| set_sound(b, id, Sound::Synth { root: 48 }))));
                 ui.close();
@@ -683,6 +733,55 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
                 ui.close();
             }
         });
+        if let Some(track) = c.track
+            && !matches!(c.sound, Sound::Sample)
+        {
+            ui.menu_button("Sound presets", |ui| {
+                let plugin = c.sound.plugin();
+                let presets: &[(&str, &[(&str, f32)])] = match c.sound {
+                    Sound::Bass808 => &[
+                        ("Round sub", &[("punch", 12.0), ("drive", 8.0), ("decay", 2200.0)]),
+                        ("Clipped bass", &[("punch", 85.0), ("drive", 82.0), ("decay", 900.0)]),
+                        ("Long slide", &[("glide", 260.0), ("decay", 3500.0)]),
+                    ],
+                    Sound::Synth { .. } => &[
+                        ("Soft keys", &[("cutoff", 1650.0), ("amp_sustain", 16.0), ("amp_release", 550.0)]),
+                        ("Slow pad", &[("amp_attack", 650.0), ("amp_release", 1100.0), ("osc2_detune", 18.0)]),
+                    ],
+                    _ => &[
+                        (
+                            "Tight kit",
+                            &[
+                                ("kick_decay", 170.0),
+                                ("snare_decay", 110.0),
+                                ("hat_decay", 34.0),
+                                ("open_hat_decay", 200.0),
+                                ("tom_decay", 180.0),
+                                ("cymbal_decay", 550.0),
+                            ],
+                        ),
+                        (
+                            "Roomy kit",
+                            &[
+                                ("kick_decay", 740.0),
+                                ("snare_decay", 470.0),
+                                ("hat_decay", 180.0),
+                                ("open_hat_decay", 1100.0),
+                                ("tom_decay", 880.0),
+                                ("cymbal_decay", 3200.0),
+                            ],
+                        ),
+                    ],
+                };
+                for &(name, values) in presets {
+                    if ui.button(name).clicked() {
+                        let params: serde_json::Map<_, _> = values.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+                        let _ = app.run("mix.instrument", json!({"track":track,"plugin":plugin,"params":params}));
+                        ui.close();
+                    }
+                }
+            });
+        }
         if c.sound.pitched() && ui.button("Piano roll").clicked() {
             view.piano = Some(id);
             ui.close();
@@ -749,7 +848,11 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
         let group = (i / 4) % 2 == 0;
         let fill = if step.on {
             let k = 0.45 + 0.55 * f32::from(step.vel) / 127.0;
-            Color32::from_rgb((f32::from(pattern_color.r()) * k) as u8, (f32::from(pattern_color.g()) * k) as u8, (f32::from(pattern_color.b()) * k) as u8)
+            Color32::from_rgb(
+                (f32::from(pattern_color.r()) * k) as u8,
+                (f32::from(pattern_color.g()) * k) as u8,
+                (f32::from(pattern_color.b()) * k) as u8,
+            )
         } else if group {
             STEP_OFF_A
         } else {
@@ -764,6 +867,9 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
         }
         if step.on && pitched && step.pitch != 0 {
             painter.text(r.center(), Align2::CENTER_CENTER, format!("{:+}", step.pitch), FontId::proportional(9.5), Color32::WHITE);
+        }
+        if step.on && step.slide && matches!(c.sound, Sound::Bass808) {
+            painter.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, TEXT));
         }
         // Painting: press decides on/off, dragging across other steps paints the same.
         let pointer_over = ui.ctx().input(|inp| inp.pointer.interact_pos()).is_some_and(|pos| r.contains(pos));
@@ -781,9 +887,7 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
         {
             actions.push(Action::Stroke("Paint Steps", Box::new(move |b| b.set_step(pid, cid, i, Step { on: to, ..step }))));
         }
-        if resp.secondary_clicked() && step.on {
-            actions.push(Action::Edit("Clear Step", Box::new(move |b| b.set_step(pid, cid, i, Step { on: false, ..step }))));
-        }
+
         // Wheel: velocity; Shift+wheel: pitch.
         if resp.hovered() && step.on {
             let (dy, shift) = ui.ctx().input(|inp| (inp.smooth_scroll_delta.y + inp.smooth_scroll_delta.x, inp.modifiers.shift));
@@ -798,8 +902,38 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
                 }
             }
         }
-        let hint = if pitched { "Click: on/off · Drag: paint · Wheel: velocity · Shift+wheel: pitch" } else { "Click: on/off · Drag: paint · Wheel: velocity" };
-        let _ = resp.on_hover_text(format!("Step {} · velocity {}{}\n{hint}", i + 1, step.vel, if pitched { format!(" · pitch {:+}", step.pitch) } else { String::new() }));
+        if step.on {
+            resp.context_menu(|ui| {
+                ui.label("Note length");
+                for n in [1, 2, 4, 8, 16] {
+                    let length = n * beat::STEP_TICKS as u32;
+                    if ui.selectable_label(step.length == length, format!("{n} sixteenths")).clicked() {
+                        actions.push(Action::Edit("Step Length", Box::new(move |b| b.set_step(pid, cid, i, Step { length, ..step }))));
+                        ui.close();
+                    }
+                }
+                let mut slide = step.slide;
+                if matches!(c.sound, Sound::Bass808) && ui.checkbox(&mut slide, "Slide into this step").changed() {
+                    actions.push(Action::Edit("Step Slide", Box::new(move |b| b.set_step(pid, cid, i, Step { slide, ..step }))));
+                    ui.close();
+                }
+                if ui.button("Clear step").clicked() {
+                    actions.push(Action::Edit("Clear Step", Box::new(move |b| b.set_step(pid, cid, i, Step { on: false, ..step }))));
+                    ui.close();
+                }
+            });
+        }
+        let hint = if pitched {
+            "Click: on/off · Drag: paint · Wheel: velocity · Shift+wheel: pitch"
+        } else {
+            "Click: on/off · Drag: paint · Wheel: velocity"
+        };
+        let _ = resp.on_hover_text(format!(
+            "Step {} · velocity {}{}\n{hint}",
+            i + 1,
+            step.vel,
+            if pitched { format!(" · pitch {:+}", step.pitch) } else { String::new() }
+        ));
     }
 }
 
@@ -813,6 +947,10 @@ fn add_channel_button(ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         }
         ui.separator();
+        if ui.button("808 Bass").clicked() {
+            actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
+            ui.close();
+        }
         if ui.button("Synth").clicked() {
             actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
             ui.close();
@@ -877,8 +1015,22 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
             }
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             let on = p.id == b.current;
-            ui.painter().rect_filled(r, CornerRadius::same(6), if on { CARD_HI } else if resp.hovered() { CARD } else { PANEL });
-            ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(6.0, 9.0), vec2(12.0, 12.0)), CornerRadius::same(3), crate::theme::rgb(p.color));
+            ui.painter().rect_filled(
+                r,
+                CornerRadius::same(6),
+                if on {
+                    CARD_HI
+                } else if resp.hovered() {
+                    CARD
+                } else {
+                    PANEL
+                },
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(r.min + vec2(6.0, 9.0), vec2(12.0, 12.0)),
+                CornerRadius::same(3),
+                crate::theme::rgb(p.color),
+            );
             ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &p.name, FontId::proportional(13.0), TEXT);
             ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{}b", p.bars()), FontId::proportional(10.0), DIM);
             let resp = resp.on_hover_text("Click to edit · Double-click to rename · Right-click for more");
@@ -970,9 +1122,18 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
         for bar in 0..=bars {
             let x = x_of(bar as f32);
             let strong = bar % 4 == 0;
-            painter.line_segment([pos2(x, rect.top() + RULER_H), pos2(x, rect.bottom())], Stroke::new(1.0, if strong { LINE } else { LINE.gamma_multiply(0.5) }));
+            painter.line_segment(
+                [pos2(x, rect.top() + RULER_H), pos2(x, rect.bottom())],
+                Stroke::new(1.0, if strong { LINE } else { LINE.gamma_multiply(0.5) }),
+            );
             if bar < bars {
-                painter.text(pos2(x + 4.0, rect.top() + RULER_H / 2.0), Align2::LEFT_CENTER, format!("{}", bar + 1), FontId::proportional(11.0), if strong { TEXT } else { DIM });
+                painter.text(
+                    pos2(x + 4.0, rect.top() + RULER_H / 2.0),
+                    Align2::LEFT_CENTER,
+                    format!("{}", bar + 1),
+                    FontId::proportional(11.0),
+                    if strong { TEXT } else { DIM },
+                );
             }
         }
         // Song length.
@@ -1013,7 +1174,11 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             if b.song_mode {
                 let x = x_of(bar_f.max(0.0));
                 painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, PLAY));
-                painter.add(egui::Shape::convex_polygon(vec![pos2(x - 6.0, rect.top()), pos2(x + 6.0, rect.top()), pos2(x, rect.top() + 9.0)], PLAY, Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![pos2(x - 6.0, rect.top()), pos2(x + 6.0, rect.top()), pos2(x, rect.top() + 9.0)],
+                    PLAY,
+                    Stroke::NONE,
+                ));
             }
         }
         // Interaction.
@@ -1105,7 +1270,11 @@ fn clip_shape(painter: &egui::Painter, r: Rect, p: &Pattern, b: &Beat, current: 
             if p.step(c.id, i).on {
                 let x = body.left() + i as f32 * step_w;
                 let y = body.top() + ri as f32 * row_h;
-                painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2((step_w - 1.0).max(1.0), (row_h - 1.0).max(1.0))), 0.0, Color32::WHITE.gamma_multiply(0.8));
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(x, y), vec2((step_w - 1.0).max(1.0), (row_h - 1.0).max(1.0))),
+                    0.0,
+                    Color32::WHITE.gamma_multiply(0.8),
+                );
             }
         }
     }
@@ -1143,7 +1312,13 @@ fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, volume: f32, mute:
                 let (mr, _) = ui.allocate_exact_size(vec2(6.0, 84.0), Sense::hover());
                 ui.painter().rect_filled(mr, CornerRadius::same(2), Color32::from_rgb(10, 10, 14));
                 let h = (level.clamp(0.0, 1.0)) * mr.height();
-                let col = if level > 0.98 { REC } else if level > 0.7 { Color32::from_rgb(240, 200, 60) } else { PLAY };
+                let col = if level > 0.98 {
+                    REC
+                } else if level > 0.7 {
+                    Color32::from_rgb(240, 200, 60)
+                } else {
+                    PLAY
+                };
                 ui.painter().rect_filled(Rect::from_min_max(pos2(mr.left(), mr.bottom() - h), mr.max), CornerRadius::same(2), col);
                 let mut v = volume;
                 let r = ui.add(egui::Slider::new(&mut v, -60.0..=12.0).vertical().show_value(false).trailing_fill(true));
@@ -1157,10 +1332,16 @@ fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, volume: f32, mute:
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if ui.add(egui::Button::new(egui::RichText::new("M").small()).fill(if mute { Color32::from_rgb(200, 150, 40) } else { CARD_HI })).clicked() {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("M").small()).fill(if mute { Color32::from_rgb(200, 150, 40) } else { CARD_HI }))
+                    .clicked()
+                {
                     actions.push(Action::Mixer(t, MixerChange::Mute(!mute)));
                 }
-                if ui.add(egui::Button::new(egui::RichText::new("S").small()).fill(if solo { Color32::from_rgb(60, 140, 220) } else { CARD_HI })).clicked() {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("S").small()).fill(if solo { Color32::from_rgb(60, 140, 220) } else { CARD_HI }))
+                    .clicked()
+                {
                     actions.push(Action::Mixer(t, MixerChange::Solo(!solo)));
                 }
             });
@@ -1236,7 +1417,17 @@ fn piano_button(ui: &mut Ui, p: &Pattern, c: &Channel, view: &mut View) {
     let open = view.piano == Some(c.id);
     let has_notes = p.notes.get(&c.id).is_some_and(|n| !n.is_empty());
     let painter = ui.painter();
-    painter.rect_filled(r, CornerRadius::same(5), if open { ACCENT } else if resp.hovered() { CARD_HI } else { CARD });
+    painter.rect_filled(
+        r,
+        CornerRadius::same(5),
+        if open {
+            ACCENT
+        } else if resp.hovered() {
+            CARD_HI
+        } else {
+            CARD
+        },
+    );
     // Three white keys and two black ones.
     let keys = Rect::from_center_size(r.center(), vec2(14.0, 14.0));
     for i in 0..3 {
@@ -1272,6 +1463,9 @@ fn piano_roll(ctx: &egui::Context, b: &Beat, view: &mut View, actions: &mut Vec<
         .frame(egui::Frame::window(&ctx.global_style()).fill(PANEL))
         .show(ctx, |ui| {
             piano_toolbar(ui, view);
+            if matches!(c.sound, Sound::Bass808) {
+                ui.checkbox(&mut view.slide, "Draw slide notes");
+            }
             ui.add_space(4.0);
             piano_grid(ui, b, &p, &c, view, actions);
         });
@@ -1359,6 +1553,35 @@ fn chord_keys(root: u8, chord: u8) -> Vec<u8> {
     offs.iter().map(|o| root.saturating_add(*o).min(127)).collect()
 }
 
+fn dragged_note(n: PNote, resize: bool, tick: i64, key: i32, grab_t: i64, grab_k: i32) -> PNote {
+    let snap = |t: i64| ((t + beat::STEP_TICKS / 2) / beat::STEP_TICKS) * beat::STEP_TICKS;
+    if resize {
+        let end = snap(tick).max(i64::from(n.start) + beat::STEP_TICKS);
+        PNote { len: u32::try_from(end - i64::from(n.start)).unwrap_or(n.len), ..n }
+    } else {
+        let start = snap(tick - grab_t).max(0);
+        PNote { start: u32::try_from(start).unwrap_or(n.start), key: (key - grab_k).clamp(0, 127) as u8, ..n }
+    }
+}
+
+fn draw_roll_note(painter: &egui::Painter, r: Rect, color: Color32, shown: PNote) {
+    let k = 0.5 + 0.5 * f32::from(shown.vel) / 127.0;
+    painter.rect_filled(r, CornerRadius::same(3), color.gamma_multiply(k));
+    painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.5)), StrokeKind::Inside);
+    if shown.slide {
+        painter.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.5, Color32::WHITE));
+    }
+    if r.width() > 26.0 {
+        painter.text(
+            pos2(r.left() + 3.0, r.center().y),
+            Align2::LEFT_CENTER,
+            format!("{}{}", NOTE_NAMES[usize::from(shown.key % 12)], i32::from(shown.key) / 12 - 1),
+            FontId::proportional(9.0),
+            Color32::WHITE,
+        );
+    }
+}
+
 fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, actions: &mut Vec<Action>) {
     let pid = p.id;
     let cid = c.id;
@@ -1391,15 +1614,31 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
             painter.line_segment([pos2(row.left(), y + KEY_H), pos2(row.right(), y + KEY_H)], Stroke::new(1.0, Color32::from_rgb(14, 14, 19)));
             // Keyboard.
             let key_r = Rect::from_min_size(pos2(rect.left(), y), vec2(PR_KEYS_W, KEY_H));
-            painter.rect_filled(key_r.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, if is_black(k) { Color32::from_rgb(24, 24, 30) } else { Color32::from_rgb(220, 218, 230) });
+            painter.rect_filled(
+                key_r.shrink2(vec2(0.0, 0.5)),
+                CornerRadius::ZERO,
+                if is_black(k) { Color32::from_rgb(24, 24, 30) } else { Color32::from_rgb(220, 218, 230) },
+            );
             if k % 12 == 0 {
-                painter.text(pos2(key_r.right() - 4.0, key_r.center().y), Align2::RIGHT_CENTER, format!("C{}", i32::from(k) / 12 - 1), FontId::proportional(9.0), Color32::from_rgb(40, 40, 50));
+                painter.text(
+                    pos2(key_r.right() - 4.0, key_r.center().y),
+                    Align2::RIGHT_CENTER,
+                    format!("C{}", i32::from(k) / 12 - 1),
+                    FontId::proportional(9.0),
+                    Color32::from_rgb(40, 40, 50),
+                );
             }
         }
         // Columns: steps, beats, bars.
         for i in 0..=steps {
             let x = rect.left() + PR_KEYS_W + i as f32 * PR_STEP_W;
-            let (w, col) = if i % 16 == 0 { (1.5, LINE) } else if i % 4 == 0 { (1.0, LINE.gamma_multiply(0.8)) } else { (1.0, LINE.gamma_multiply(0.35)) };
+            let (w, col) = if i % 16 == 0 {
+                (1.5, LINE)
+            } else if i % 4 == 0 {
+                (1.0, LINE.gamma_multiply(0.8))
+            } else {
+                (1.0, LINE.gamma_multiply(0.35))
+            };
             painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(w, col));
         }
         // Ghost: the channel's step-sequencer hits, faint, for reference.
@@ -1414,32 +1653,22 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
         // Notes (the dragged one where the pointer has it).
         let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
         let to_tick = |x: f32| ((x - rect.left() - PR_KEYS_W) / tick_px) as i64;
-        let to_key = |y: f32| (i32::from(PR_TOP_KEY) - ((y - rect.top()) / KEY_H).floor() as i32).clamp(i32::from(PR_BOTTOM_KEY), i32::from(PR_TOP_KEY));
+        let to_key =
+            |y: f32| (i32::from(PR_TOP_KEY) - ((y - rect.top()) / KEY_H).floor() as i32).clamp(i32::from(PR_BOTTOM_KEY), i32::from(PR_TOP_KEY));
         let snap = |t: i64| (t / beat::STEP_TICKS) * beat::STEP_TICKS;
         let mut hovered: Option<(usize, bool)> = None;
         let mut note_rects: Vec<Rect> = Vec::with_capacity(notes.len());
         for (i, n) in notes.iter().enumerate() {
             let shown = match (view.note_drag, pointer) {
                 (Some((di, resize, grab_t, grab_k)), Some(pos)) if di == i => {
-                    if resize {
-                        let end = snap(to_tick(pos.x) + beat::STEP_TICKS / 2).max(i64::from(n.start) + beat::STEP_TICKS);
-                        PNote { len: u32::try_from(end - i64::from(n.start)).unwrap_or(n.len), ..*n }
-                    } else {
-                        let start = snap(to_tick(pos.x) - grab_t + beat::STEP_TICKS / 2).max(0);
-                        let key = (to_key(pos.y) - grab_k).clamp(0, 127) as u8;
-                        PNote { start: u32::try_from(start).unwrap_or(n.start), key, ..*n }
-                    }
+                    dragged_note(*n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k)
                 }
                 _ => *n,
             };
-            let r = Rect::from_min_size(pos2(x_of(i64::from(shown.start)), y_of(shown.key)), vec2(shown.len as f32 * tick_px, KEY_H)).shrink2(vec2(0.5, 1.0));
+            let r = Rect::from_min_size(pos2(x_of(i64::from(shown.start)), y_of(shown.key)), vec2(shown.len as f32 * tick_px, KEY_H))
+                .shrink2(vec2(0.5, 1.0));
             note_rects.push(r);
-            let k = 0.5 + 0.5 * f32::from(shown.vel) / 127.0;
-            painter.rect_filled(r, CornerRadius::same(3), color.gamma_multiply(k));
-            painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.5)), StrokeKind::Inside);
-            if r.width() > 26.0 {
-                painter.text(pos2(r.left() + 3.0, r.center().y), Align2::LEFT_CENTER, format!("{}{}", NOTE_NAMES[usize::from(shown.key % 12)], i32::from(shown.key) / 12 - 1), FontId::proportional(9.0), Color32::WHITE);
-            }
+            draw_roll_note(&painter, r, color, shown);
             if let Some(pos) = pointer
                 && r.contains(pos)
             {
@@ -1465,13 +1694,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
             && let (Some((i, resize, grab_t, grab_k)), Some(pos)) = (view.note_drag.take(), pointer)
             && let Some(n) = notes.get(i).copied()
         {
-            let new = if resize {
-                let end = snap(to_tick(pos.x) + beat::STEP_TICKS / 2).max(i64::from(n.start) + beat::STEP_TICKS);
-                PNote { len: u32::try_from(end - i64::from(n.start)).unwrap_or(n.len), ..n }
-            } else {
-                let start = snap(to_tick(pos.x) - grab_t + beat::STEP_TICKS / 2).max(0);
-                PNote { start: u32::try_from(start).unwrap_or(n.start), key: (to_key(pos.y) - grab_k).clamp(0, 127) as u8, ..n }
-            };
+            let new = dragged_note(n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k);
             if new != n {
                 view.note_len = new.len;
                 actions.push(Action::Edit(if resize { "Note Length" } else { "Move Note" }, Box::new(move |b| b.set_note(pid, cid, i, new))));
@@ -1484,12 +1707,13 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
         {
             let start = u32::try_from(snap(to_tick(pos.x)).max(0)).unwrap_or(0);
             let len = if view.note_len == 0 { beat::STEP_TICKS as u32 } else { view.note_len };
-            let keys = chord_keys(to_key(pos.y) as u8, view.chord);
+            let slide = view.slide && matches!(c.sound, Sound::Bass808);
+            let keys = chord_keys(to_key(pos.y) as u8, if slide { 0 } else { view.chord });
             actions.push(Action::Edit(
                 "Draw Note",
                 Box::new(move |b| {
                     for key in keys {
-                        b.add_note(pid, cid, PNote { start, len, key, vel: 100 });
+                        b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide });
                     }
                 }),
             ));
@@ -1497,7 +1721,12 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
         if resp.secondary_clicked()
             && let Some((i, _)) = hovered
         {
-            actions.push(Action::Edit("Delete Note", Box::new(move |b| b.remove_note(pid, cid, i))));
+            if ui.ctx().input(|i| i.modifiers.shift) && matches!(c.sound, Sound::Bass808) {
+                let n = notes[i];
+                actions.push(Action::Edit("Toggle Slide", Box::new(move |b| b.set_note(pid, cid, i, PNote { slide: !n.slide, ..n }))));
+            } else {
+                actions.push(Action::Edit("Delete Note", Box::new(move |b| b.remove_note(pid, cid, i))));
+            }
         }
         let _ = b;
     });

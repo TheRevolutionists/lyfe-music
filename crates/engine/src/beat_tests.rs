@@ -108,7 +108,7 @@ fn steps_swing_and_pitch() {
     let id = b.new_id();
     b.channels.push(Channel { id, name: "Bass".into(), sound: Sound::Synth { root: 36 }, track: None });
     let p = b.add_pattern(None);
-    b.set_step(p, id, 1, Step { on: true, vel: 200, pitch: 7 });
+    b.set_step(p, id, 1, Step { on: true, vel: 200, pitch: 7, ..Step::default() });
     let pat = b.pattern(p).expect("pattern").clone();
     let notes = channel_notes(&pat, &b.channels[0], 0.0);
     assert_eq!(notes.len(), 1);
@@ -208,17 +208,17 @@ fn piano_notes_play_and_stay_inside_the_pattern() {
     let id = b.new_id();
     b.channels.push(Channel { id, name: "Keys".into(), sound: Sound::Synth { root: 48 }, track: None });
     let p = b.add_pattern(None);
-    let i = b.add_note(p, id, PNote { start: 0, len: 960, key: 60, vel: 90 }).expect("added");
+    let i = b.add_note(p, id, PNote { start: 0, len: 960, key: 60, vel: 90, slide: false }).expect("added");
     assert_eq!(i, 0);
     // A note past the end is refused; one that runs past it is cut at the end.
-    assert!(b.add_note(p, id, PNote { start: 5000, len: 10, key: 60, vel: 90 }).is_none());
-    b.add_note(p, id, PNote { start: 3600, len: 960, key: 64, vel: 90 });
+    assert!(b.add_note(p, id, PNote { start: 5000, len: 10, key: 60, vel: 90, slide: false }).is_none());
+    b.add_note(p, id, PNote { start: 3600, len: 960, key: 64, vel: 90, slide: false });
     let pat = b.pattern(p).expect("p").clone();
     assert!(pat.plays(id));
     let notes = channel_notes(&pat, &b.channels[0], 0.0);
     assert_eq!(notes.len(), 2);
     assert_eq!(notes[1].start + notes[1].length, i64::from(pat.ticks()));
-    b.set_note(p, id, 0, PNote { start: 240, len: 480, key: 67, vel: 100 });
+    b.set_note(p, id, 0, PNote { start: 240, len: 480, key: 67, vel: 100, slide: false });
     assert_eq!(b.pattern(p).expect("p").notes[&id][0].key, 67);
     b.remove_note(p, id, 0);
     assert_eq!(b.pattern(p).expect("p").notes[&id].len(), 1);
@@ -240,4 +240,26 @@ fn every_template_is_a_playable_eight_bar_loop() {
         assert!(peak > 0.05, "{name} should be audible, peak {peak}");
     }
     assert!(template("Polka").is_none());
+}
+
+#[test]
+fn step_lengths_and_drawn_slides_survive_save_and_compile() {
+    let (mut b, _) = template("Trap").unwrap();
+    let bass = b.channels.iter().find(|c| c.sound == Sound::Bass808).unwrap().id;
+    let pid = b.current;
+    b.clear_row(pid, bass);
+    let len = STEP_TICKS as u32 * 2;
+    b.set_step(pid, bass, 0, Step { on: true, length: len, ..Step::default() });
+    let draw = PNote { start: len * 2, len, key: 43, vel: 92, slide: false };
+    b.add_note(pid, bass, draw);
+    let mut s = session();
+    compile(&mut s, &mut b);
+    let notes = channel_notes(b.pattern(pid).unwrap(), b.channel(bass).unwrap(), 0.0);
+    assert_eq!(notes[0].length, i64::from(len));
+    b.set_note(pid, bass, 0, PNote { slide: true, ..draw });
+    store(&mut s, &b);
+    let saved = load(&s).unwrap();
+    let notes = channel_notes(saved.pattern(pid).unwrap(), saved.channel(bass).unwrap(), 0.0);
+    assert!(notes[0].start + notes[0].length > notes[1].start);
+    assert_eq!(notes[1].length, i64::from(len));
 }
