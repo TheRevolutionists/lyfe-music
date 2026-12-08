@@ -58,6 +58,14 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Lyfe look in 0.24
+
+- Lyfe Music always opens in the Beat window. Older settings move to the **Lyfe** palette once (`UiState::lyfe_look`, set in `apps/soundcraft/src/main.rs`).
+- Three palettes: **Lyfe** (pastel blue and pink), **Light** and **Dark**, plus System. Pick one from the Theme dropdown in the Beat top bar or in Setup › Preferences › Display. The Studio colours are `Tokens::LYFE` in `theme.rs`; the Beat colours are `Pal` (`DARK`, `LIGHT`, `LYFE`) in `beat_window.rs`.
+- The layout follows the classic pattern-DAW layout: top bar (Pattern/Song, transport, BAR and BPM counters, swing, pattern picker) and panel toggles (**Browser**, **Rack**, **Piano**, **Mixer**). Left to right: browser, channel rack, patterns, playlist. The mixer is along the bottom. Each part is a rounded card.
+- **Browser** (left): Instruments (click to add a channel), Samples (the sample library, listen with ▶; the folder is remembered in `UiState::sample_folder`), and Starter beats. It opens by itself on windows at least 1700 points wide.
+- Lit steps are blue in the blue groups of four and pink in the pink ones. New patterns start Lyfe blue, then pink.
+
 ## Next milestones
 
 1. **Playlist+**: audio and automation clips on playlist lanes, clip length (cut a pattern short or

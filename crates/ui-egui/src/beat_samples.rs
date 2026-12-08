@@ -34,7 +34,7 @@ fn toggle_preview(path: &Path) -> Result<(), String> {
 }
 
 /// Stop any preview (the browser closed).
-fn stop_preview() {
+pub(super) fn stop_preview() {
     PREVIEW.with(|p| *p.borrow_mut() = None);
 }
 
@@ -80,7 +80,6 @@ impl Sample {
 
 #[derive(Clone, Default)]
 pub(super) struct Browser {
-    pub open: bool,
     folder: PathBuf,
     entries: Arc<Vec<Sample>>,
     folders: Arc<Vec<PathBuf>>,
@@ -127,30 +126,38 @@ impl Browser {
             .then_with(|| a.name.cmp(&b.name))
         });
     }
-    pub(super) fn show(&mut self, app: &SoundApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        if !self.open {
-            return;
+    /// The sample library, drawn inside the Beat window's browser panel. The folder is kept in
+    /// the settings (`UiState::sample_folder`), so the library is there at the next start.
+    pub(super) fn show_inline(&mut self, app: &mut SoundApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let p = super::pal();
+        if self.folder.as_os_str().is_empty() && !app.ui.sample_folder.is_empty() && self.error.is_empty() {
+            self.read(PathBuf::from(&app.ui.sample_folder));
         }
-        let mut open = true;
-        egui::Window::new("Sample browser").open(&mut open).default_width(500.0).show(ctx, |ui| {
-            let mut next = None;
-            ui.horizontal(|ui| {
-                if ui.button("Choose folder…").clicked()
-                    && let Some(pick) = &app.services.pick_folder
-                {
-                    next = pick(if self.folder.as_os_str().is_empty() { Path::new(".") } else { &self.folder });
-                }
-                if ui.add_enabled(self.folder.parent().is_some(), egui::Button::new("Up")).clicked() {
-                    next = self.folder.parent().map(Path::to_owned);
-                }
-            });
-            ui.label(self.folder.display().to_string());
-            if !self.error.is_empty() {
-                ui.label(&self.error);
+        let mut next = None;
+        ui.horizontal(|ui| {
+            if ui.button("Choose folder…").on_hover_text("Pick the folder your sample packs are in").clicked()
+                && let Some(pick) = &app.services.pick_folder
+            {
+                next = pick(if self.folder.as_os_str().is_empty() { Path::new(".") } else { &self.folder });
             }
-            ui.text_edit_singleline(&mut self.query).on_hover_text("Filter by filename, type, key or BPM");
-            ui.horizontal(|ui| {
-                ui.label("Sort by");
+            if ui.add_enabled(self.folder.parent().is_some(), egui::Button::new("Up")).on_hover_text("Parent folder").clicked() {
+                next = self.folder.parent().map(Path::to_owned);
+            }
+        });
+        if self.folder.as_os_str().is_empty() {
+            ui.label(egui::RichText::new("Choose a folder of samples (WAV, MP3, FLAC…). Click ▶ to listen, click a name to add it.").color(p.dim).small());
+        } else {
+            let name = self.folder.file_name().map_or_else(|| self.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+            ui.label(egui::RichText::new(name).color(p.text).strong()).on_hover_text(self.folder.display().to_string());
+        }
+        if !self.error.is_empty() {
+            ui.label(egui::RichText::new(&self.error).color(p.rec).small());
+        }
+        if !self.folder.as_os_str().is_empty() {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search samples").desired_width(f32::INFINITY))
+                .on_hover_text("Filter by filename, type, key or BPM");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Sort").color(p.dim).small());
                 for (i, title) in ["Name", "Type", "Key", "BPM"].iter().enumerate() {
                     if ui.selectable_label(self.sort == i, *title).clicked() {
                         self.sort = i;
@@ -158,43 +165,43 @@ impl Browser {
                     }
                 }
             });
-            let query = self.query.trim().to_lowercase();
-            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-                for dir in self.folders.iter() {
-                    if ui.button(format!("Folder · {}", dir.file_name().unwrap_or_default().to_string_lossy())).clicked() {
-                        next = Some(dir.clone());
-                    }
+        }
+        let query = self.query.trim().to_lowercase();
+        for dir in self.folders.iter() {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if super::browser_row(ui, &name, "folder", p.accent).on_hover_text("Open folder").clicked() {
+                next = Some(dir.clone());
+            }
+        }
+        for sample in self.entries.iter() {
+            let tempo = sample.bpm.map(|v| format!("{v}")).unwrap_or_default();
+            let label = format!("{}  {}  {}  {}", sample.name, sample.kind, sample.key, tempo);
+            if !label.to_lowercase().contains(&query) {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let playing = previewing(&sample.path);
+                let listen = ui.add(egui::Button::new(if playing { "■" } else { "▶" }).selected(playing).min_size(egui::vec2(24.0, 22.0)));
+                if listen.on_hover_text(if playing { "Stop" } else { "Listen before adding" }).clicked()
+                    && let Err(e) = toggle_preview(&sample.path)
+                {
+                    self.error = format!("Couldn't play {}: {e}", sample.name);
                 }
-                for sample in self.entries.iter() {
-                    let tempo = sample.bpm.map(|v| format!("{v} BPM")).unwrap_or_default();
-                    let label = format!("{}  ·  {}  {}  {}", sample.name, sample.kind, sample.key, tempo);
-                    if !label.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        let playing = previewing(&sample.path);
-                        let listen = ui.add(egui::Button::new(if playing { "Stop" } else { "Play" }).selected(playing));
-                        if listen.on_hover_text("Listen before adding").clicked()
-                            && let Err(e) = toggle_preview(&sample.path)
-                        {
-                            self.error = format!("Couldn't play {}: {e}", sample.name);
-                        }
-                        if ui.button(label).on_hover_text("Add to channel rack").clicked() {
-                            actions.push(Action::SampleChannels(vec![sample.path.to_string_lossy().into_owned()]));
-                        }
-                    });
-                    if previewing(&sample.path) {
-                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
-                    }
+                let tag = [sample.kind, &sample.key, &tempo].into_iter().filter(|t| !t.is_empty() && *t != "other").collect::<Vec<_>>().join(" · ");
+                if super::browser_row(ui, &sample.name, &tag, p.accent2).on_hover_text("Click to add to the channel rack").clicked() {
+                    actions.push(Action::SampleChannels(vec![sample.path.to_string_lossy().into_owned()]));
                 }
             });
-            if let Some(path) = next {
-                self.read(path);
+            if previewing(&sample.path) {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
-        });
-        self.open = open;
-        if !open {
-            stop_preview();
+        }
+        if let Some(path) = next {
+            self.read(path);
+            if self.error.is_empty() {
+                app.ui.sample_folder = self.folder.to_string_lossy().into_owned();
+            }
         }
     }
 }

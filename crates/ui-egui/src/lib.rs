@@ -41,6 +41,9 @@ pub mod panels;
 pub mod preferences;
 pub mod shortcuts;
 pub mod theme;
+
+/// The current Lyfe Music look; see [`UiState::lyfe_look`].
+pub const LYFE_LOOK: u8 = 1;
 pub mod toolbar;
 pub mod updates_ui;
 pub mod video_track;
@@ -182,6 +185,11 @@ pub struct UiState {
     pub language: localization::Language,
     /// Appearance (`ui.theme`): dark by default, light or follow the system on request.
     pub theme: theme::ThemeMode,
+    /// Which Lyfe Music look these settings have been moved to (0: from before the Lyfe colours).
+    /// The desktop app uses it to switch older settings to the Lyfe palette once.
+    pub lyfe_look: u8,
+    /// The folder open in the Beat window's sample browser.
+    pub sample_folder: String,
     /// The main window's size (logical points) and maximized state, and the interface scale, as
     /// the desktop app last saw them; it restores them at launch.
     pub window_size: [f32; 2],
@@ -255,6 +263,8 @@ impl Default for UiState {
             configurations: Vec::new(),
             language: localization::Language::default(),
             theme: theme::ThemeMode::Dark,
+            lyfe_look: 0,
+            sample_folder: String::new(),
             window_size: [1600.0, 1000.0],
             window_maximized: false,
             ui_scale: 1.0,
@@ -474,7 +484,7 @@ pub struct SoundApp {
     /// Whether the system fonts are loaded next to the bundled ones; set before the first frame.
     system_fonts: bool,
     /// The palette last applied to the context (light?), so visuals are set only on a change.
-    theme_applied: Option<bool>,
+    theme_applied: Option<theme::Palette>,
     /// Last panel host context, used to cancel renderer-owned gestures on explicit replacement.
     pub(crate) docking_context: Option<egui::Context>,
     /// The workspaces and panel specs the Edit and Mix docks show.

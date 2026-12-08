@@ -1,9 +1,10 @@
-//! The Beat window: Lyfe Music's pattern-first workspace.
+//! The Beat window: Lyfe Music's pattern-first workspace, laid out like the classic pattern DAWs.
 //!
-//! Top: mode (Pattern / Song), transport, tempo, swing and the pattern picker. Left: the channel
-//! rack with its step sequencer. Middle: the pattern list and the playlist of pattern clips.
-//! Bottom: a mixer strip per channel. All data is [`soundcraft_engine::beat`]; this file only
-//! draws it and turns clicks into edits (each one undoable).
+//! Top: mode (Pattern / Song), transport, tempo, swing, the pattern picker and the panel toggles.
+//! Left: the browser (instruments, your sample packs, starter beats), then the channel rack with
+//! its step sequencer. Middle: the pattern list and the playlist of pattern clips. Bottom: a mixer
+//! strip per channel. All data is [`soundcraft_engine::beat`]; this file only draws it and turns
+//! clicks into edits (each one undoable). Colours follow the Lyfe, Light or Dark palette.
 
 #[path = "beat_samples.rs"]
 mod samples;
@@ -17,19 +18,130 @@ use soundcraft_model::{Session, TrackId};
 use std::cell::RefCell;
 use std::sync::Arc;
 
-// Lyfe palette: calm dark surfaces, the Lyfe Sync purple as accent.
-const BG: Color32 = Color32::from_rgb(16, 16, 22);
-const PANEL: Color32 = Color32::from_rgb(22, 22, 30);
-const CARD: Color32 = Color32::from_rgb(30, 30, 40);
-const CARD_HI: Color32 = Color32::from_rgb(40, 40, 54);
-const LINE: Color32 = Color32::from_rgb(48, 48, 62);
-const TEXT: Color32 = Color32::from_rgb(236, 234, 246);
-const DIM: Color32 = Color32::from_rgb(150, 148, 168);
-const ACCENT: Color32 = Color32::from_rgb(108, 79, 224);
-const PLAY: Color32 = Color32::from_rgb(76, 208, 128);
-const REC: Color32 = Color32::from_rgb(232, 72, 88);
-const STEP_OFF_A: Color32 = Color32::from_rgb(44, 44, 58);
-const STEP_OFF_B: Color32 = Color32::from_rgb(58, 50, 78);
+/// The Beat window's colours, one set per palette (Settings › Theme, or the palette button).
+#[derive(Clone, Copy)]
+struct Pal {
+    bg: Color32,
+    panel: Color32,
+    card: Color32,
+    card_hi: Color32,
+    line: Color32,
+    text: Color32,
+    dim: Color32,
+    accent: Color32,
+    /// The second Lyfe colour: pink.
+    accent2: Color32,
+    /// Text on an `accent` fill.
+    on_accent: Color32,
+    play: Color32,
+    rec: Color32,
+    step_a: Color32,
+    step_b: Color32,
+    lane_alt: Color32,
+    /// Recessed wells: counters and meters.
+    well: Color32,
+    counter: Color32,
+    solo: Color32,
+    mute: Color32,
+    key_white: Color32,
+    key_black: Color32,
+    roll_white: Color32,
+    roll_black: Color32,
+    roll_line: Color32,
+}
+
+const fn c(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+const DARK: Pal = Pal {
+    bg: c(15, 17, 26),
+    panel: c(21, 24, 36),
+    card: c(30, 34, 50),
+    card_hi: c(41, 46, 68),
+    line: c(50, 56, 80),
+    text: c(234, 238, 250),
+    dim: c(146, 154, 184),
+    accent: c(122, 170, 250),
+    accent2: c(246, 140, 190),
+    on_accent: c(14, 18, 32),
+    play: c(98, 214, 160),
+    rec: c(246, 96, 126),
+    step_a: c(38, 43, 62),
+    step_b: c(54, 42, 62),
+    lane_alt: c(19, 21, 32),
+    well: c(9, 11, 18),
+    counter: c(130, 190, 255),
+    solo: c(246, 206, 96),
+    mute: c(240, 160, 80),
+    key_white: c(226, 230, 244),
+    key_black: c(26, 29, 42),
+    roll_white: c(27, 30, 44),
+    roll_black: c(20, 23, 34),
+    roll_line: c(12, 14, 22),
+};
+
+const LIGHT: Pal = Pal {
+    bg: c(240, 242, 247),
+    panel: c(255, 255, 255),
+    card: c(234, 237, 244),
+    card_hi: c(222, 227, 239),
+    line: c(210, 215, 228),
+    text: c(26, 30, 44),
+    dim: c(96, 104, 128),
+    accent: c(70, 110, 230),
+    accent2: c(226, 70, 140),
+    on_accent: c(255, 255, 255),
+    play: c(30, 164, 106),
+    rec: c(220, 60, 90),
+    step_a: c(224, 228, 238),
+    step_b: c(238, 224, 233),
+    lane_alt: c(244, 246, 250),
+    well: c(232, 235, 243),
+    counter: c(50, 90, 210),
+    solo: c(214, 160, 20),
+    mute: c(226, 128, 40),
+    key_white: c(255, 255, 255),
+    key_black: c(40, 44, 58),
+    roll_white: c(250, 251, 254),
+    roll_black: c(236, 239, 246),
+    roll_line: c(220, 224, 234),
+};
+
+const LYFE: Pal = Pal {
+    bg: c(234, 241, 253),
+    panel: c(250, 251, 255),
+    card: c(226, 236, 252),
+    card_hi: c(210, 226, 251),
+    line: c(200, 214, 240),
+    text: c(40, 46, 74),
+    dim: c(100, 112, 150),
+    accent: c(92, 152, 230),
+    accent2: c(236, 124, 174),
+    on_accent: c(255, 255, 255),
+    play: c(72, 186, 140),
+    rec: c(236, 98, 136),
+    step_a: c(216, 230, 251),
+    step_b: c(251, 222, 236),
+    lane_alt: c(243, 247, 254),
+    well: c(255, 255, 255),
+    counter: c(76, 132, 218),
+    solo: c(236, 176, 50),
+    mute: c(240, 146, 86),
+    key_white: c(255, 255, 255),
+    key_black: c(64, 72, 108),
+    roll_white: c(250, 252, 255),
+    roll_black: c(236, 242, 252),
+    roll_line: c(218, 228, 246),
+};
+
+fn pal() -> Pal {
+    match crate::theme::palette() {
+        crate::theme::Palette::Dark => DARK,
+        crate::theme::Palette::Light => LIGHT,
+        crate::theme::Palette::Lyfe => LYFE,
+    }
+}
 
 const STEP_W: f32 = 22.0;
 const STEP_H: f32 = 28.0;
@@ -88,6 +200,12 @@ struct View {
     chord: u8,
     slide: bool,
     browser: samples::Browser,
+    /// Panels the user closed with the top-bar toggles.
+    hide_browser: bool,
+    hide_rack: bool,
+    hide_mixer: bool,
+    /// Set once the first frame has chosen the panels for the window size.
+    laid_out: bool,
 }
 
 /// The cached Beat and the session revision it was read at.
@@ -120,6 +238,8 @@ enum Action {
     SampleChannels(Vec<String>),
     /// Render the song to an audio file (opens the Bounce dialog over the whole song).
     Export,
+    /// Switch the palette (Lyfe, Light, Dark, System).
+    Theme(crate::theme::ThemeMode),
 }
 
 #[derive(Clone, Copy)]
@@ -153,41 +273,54 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let beat = cached_beat(app, &ctx);
     let mut actions = Vec::new();
 
-    egui::Panel::top("beat_top").exact_size(52.0).frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| {
-        top_bar(app, ui, beat.as_ref(), &mut actions);
-    });
+    // The browser opens by itself only when the window has room for it next to the playlist.
+    if !view.laid_out {
+        view.laid_out = true;
+        view.hide_browser = ui.available_width() < 1700.0;
+    }
+    let p = pal();
+    egui::Panel::top("beat_top")
+        .exact_size(56.0)
+        .frame(egui::Frame::NONE.fill(p.panel).stroke(Stroke::new(1.0, p.line)).inner_margin(egui::Margin::symmetric(12, 8)))
+        .show(ui, |ui| {
+            top_bar(app, ui, beat.as_ref(), &mut view, &mut actions);
+        });
     match beat {
         None => {
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.bg)).show(ui, |ui| {
                 no_beat(ui, &mut actions);
             });
         }
         Some(b) => {
-            egui::Panel::bottom("beat_mixer").exact_size(176.0).frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::same(8))).show(
-                ui,
-                |ui| {
-                    mixer_strip(app, ui, &b, &mut actions);
-                },
-            );
-            let rack = egui::Panel::left("beat_rack")
-                .resizable(true)
-                .default_size(rack_width(&b))
-                .size_range(320.0..=1400.0)
-                .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::same(10)))
-                .show(ui, |ui| {
-                    channel_rack(app, ui, &b, &mut view, &mut actions);
+            if !view.hide_mixer {
+                egui::Panel::bottom("beat_mixer").exact_size(206.0).frame(outer()).show(ui, |ui| {
+                    card(ui, |ui| mixer_strip(app, ui, &b, &mut actions));
                 });
-            claim_sample_drops(app, &ctx, rack.response.rect, &mut actions);
-            egui::Panel::left("beat_patterns").exact_size(170.0).frame(egui::Frame::NONE.fill(PANEL).inner_margin(egui::Margin::same(8))).show(
-                ui,
-                |ui| {
-                    pattern_list(ui, &b, &mut view, &mut actions);
-                },
-            );
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(ui, |ui| {
-                playlist(app, ui, &b, &mut view, &mut actions);
+            }
+            if view.hide_browser {
+                samples::stop_preview();
+            } else {
+                egui::Panel::left("beat_browser").resizable(true).default_size(250.0).size_range(190.0..=520.0).frame(outer()).show(ui, |ui| {
+                    card(ui, |ui| browser(app, ui, &mut view, &mut actions));
+                });
+            }
+            if !view.hide_rack {
+                let rack = egui::Panel::left("beat_rack")
+                    .resizable(true)
+                    .default_size(rack_width(&b))
+                    .size_range(320.0..=1400.0)
+                    .frame(outer())
+                    .show(ui, |ui| {
+                        card(ui, |ui| channel_rack(app, ui, &b, &mut view, &mut actions));
+                    });
+                claim_sample_drops(app, &ctx, rack.response.rect, &mut actions);
+            }
+            egui::Panel::left("beat_patterns").exact_size(184.0).frame(outer()).show(ui, |ui| {
+                card(ui, |ui| pattern_list(ui, &b, &mut view, &mut actions));
             });
-            view.browser.show(app, &ctx, &mut actions);
+            egui::CentralPanel::default().frame(outer()).show(ui, |ui| {
+                card(ui, |ui| playlist(app, ui, &b, &mut view, &mut actions));
+            });
             piano_roll(&ctx, &b, &mut view, &mut actions);
         }
     }
@@ -237,6 +370,9 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                 }
             }
             Action::Transport(r) => app.engine.transport_requests.push(r),
+            Action::Theme(mode) => {
+                let _ = app.run("ui.theme", json!({"mode": mode.id()}));
+            }
             Action::Window(w) => app.ui.window = w,
             Action::Tempo(bpm) => {
                 STROKE.with(|s| {
@@ -346,125 +482,263 @@ fn load_sample(app: &mut SoundApp, channel: u64) {
 // ---------------------------------------------------------------------------------------------
 // Top bar
 
+/// The window background around the cards.
+fn outer() -> egui::Frame {
+    egui::Frame::NONE.fill(pal().bg).inner_margin(egui::Margin::same(5))
+}
+
+/// A rounded card filling its panel: the frame each part of the Beat window sits in.
+fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal();
+    egui::Frame::NONE
+        .fill(p.panel)
+        .corner_radius(CornerRadius::same(12))
+        .stroke(Stroke::new(1.0, p.line))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            add(ui)
+        })
+        .inner
+}
+
+/// A card's title: bold text and, after it, an optional dim hint.
+fn heading(ui: &mut Ui, title: &str) {
+    ui.label(egui::RichText::new(title).color(pal().text).font(FontId::proportional(15.0)).strong());
+}
+
 fn pill(ui: &mut Ui, text: &str, on: bool, color: Color32) -> egui::Response {
+    let p = pal();
     let font = FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), p.text);
     let size = vec2(galley.size().x + 22.0, 30.0);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let hover = resp.hovered();
     let fill = if on {
-        color
+        if hover { color.gamma_multiply(0.9) } else { color }
     } else if hover {
-        CARD_HI
+        p.card_hi
     } else {
-        CARD
+        p.card
     };
-    ui.painter().rect_filled(r, CornerRadius::same(8), fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, if on { Color32::WHITE } else { TEXT });
+    ui.painter().rect_filled(r, CornerRadius::same(15), fill);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, if on { p.on_accent } else { p.text });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
     resp
 }
 
 fn icon_button(ui: &mut Ui, glyph: &str, on: bool, color: Color32, tip: &str) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(36.0, 30.0), Sense::click());
+    let p = pal();
+    let (r, resp) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::click());
     let fill = if on {
         color
     } else if resp.hovered() {
-        CARD_HI
+        p.card_hi
     } else {
-        CARD
+        p.card
     };
-    ui.painter().rect_filled(r, CornerRadius::same(8), fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), if on { Color32::WHITE } else { TEXT });
+    ui.painter().rect_filled(r, CornerRadius::same(10), fill);
+    let glyph_color = if on {
+        Color32::WHITE
+    } else if color == p.play || color == p.rec {
+        color
+    } else {
+        p.text
+    };
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), glyph_color);
     resp.on_hover_text(tip)
 }
 
-fn top_bar(app: &SoundApp, ui: &mut Ui, b: Option<&Beat>, actions: &mut Vec<Action>) {
+/// Two or more joined buttons, one of them on. Returns the one clicked.
+fn segmented(ui: &mut Ui, labels: &[&str], on: usize, tips: &[&str]) -> Option<usize> {
+    let p = pal();
+    let font = FontId::proportional(13.0);
+    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), p.text).size().x + 24.0).collect();
+    let (r, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 6.0, 32.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::same(16), p.card);
+    let mut x = r.left() + 3.0;
+    let mut clicked = None;
+    for (i, (label, w)) in labels.iter().zip(&widths).enumerate() {
+        let cell = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(*w, r.height() - 6.0));
+        let resp = ui.interact(cell, ui.scope_id().with(("segment", label)), Sense::click());
+        if i == on {
+            ui.painter().rect_filled(cell, CornerRadius::same(13), p.accent);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(cell, CornerRadius::same(13), p.card_hi);
+        }
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, font.clone(), if i == on { p.on_accent } else { p.text });
+        let resp = match tips.get(i) {
+            Some(tip) => resp.on_hover_text(*tip),
+            None => resp,
+        };
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+        x += w;
+    }
+    clicked
+}
+
+/// The app's mark: a pastel blue-and-pink badge (the name is in the title bar and menu).
+fn logo(ui: &mut Ui) {
+    let p = pal();
+    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(r, CornerRadius::same(9), p.accent);
+    painter.add(egui::Shape::convex_polygon(vec![r.right_top() + vec2(-9.0, 0.0), r.right_top(), r.right_bottom() + vec2(0.0, -9.0)], p.accent2, Stroke::NONE));
+    painter.rect_filled(Rect::from_min_size(r.right_top() + vec2(-9.0, 0.0), vec2(9.0, 9.0)), CornerRadius { ne: 9, ..CornerRadius::ZERO }, p.accent2);
+    // Three bars of a beat.
+    for (i, h) in [10.0f32, 16.0, 7.0].into_iter().enumerate() {
+        let x = r.left() + 8.0 + i as f32 * 5.5;
+        painter.rect_filled(Rect::from_min_max(pos2(x, r.center().y + 7.0 - h), pos2(x + 3.5, r.center().y + 7.0)), CornerRadius::same(2), Color32::WHITE);
+    }
+    let _ = ui.interact(r, ui.scope_id().with("logo"), Sense::hover()).on_hover_text("Lyfe Music");
+}
+
+/// A thin vertical rule between top-bar groups.
+fn divider(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, 28.0), Sense::hover());
+    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, pal().line));
+}
+
+fn top_bar(app: &SoundApp, ui: &mut Ui, b: Option<&Beat>, view: &mut View, actions: &mut Vec<Action>) {
+    let p = pal();
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(egui::RichText::new("Lyfe Music").color(TEXT).font(FontId::proportional(17.0)).strong());
-        ui.add_space(10.0);
+        logo(ui);
+        ui.add_space(6.0);
         if let Some(b) = b {
-            let song = b.song_mode;
-            if pill(ui, "Pattern", !song, ACCENT).on_hover_text("Loop the pattern you're editing").clicked() && song {
-                actions.push(Action::Edit("Pattern Mode", Box::new(|b| b.song_mode = false)));
+            match segmented(ui, &["Pattern", "Song"], usize::from(b.song_mode), &["Loop the pattern you're editing", "Play the playlist from the start"]) {
+                Some(0) if b.song_mode => actions.push(Action::Edit("Pattern Mode", Box::new(|b| b.song_mode = false))),
+                Some(1) if !b.song_mode => actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true))),
+                _ => {}
             }
-            if pill(ui, "Song", song, ACCENT).on_hover_text("Play the playlist from the start").clicked() && !song {
-                actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
-            }
-            ui.add_space(8.0);
         }
+        divider(ui);
         let playing = app.is_playing();
-        if icon_button(ui, if playing { "\u{23F8}" } else { "\u{25B6}" }, playing, PLAY, "Play / Pause (Space)").clicked() {
+        if icon_button(ui, if playing { "\u{23F8}" } else { "\u{25B6}" }, playing, p.play, "Play / Pause (Space)").clicked() {
             actions.push(Action::Transport(TransportRequest::TogglePlay));
         }
-        if icon_button(ui, "\u{25A0}", false, CARD, "Stop").clicked() {
+        if icon_button(ui, "\u{25A0}", false, p.card, "Stop").clicked() {
             actions.push(Action::Transport(TransportRequest::Stop));
         }
-        if icon_button(ui, "\u{25CF}", app.engine.transport.recording, REC, "Record").clicked() {
+        if icon_button(ui, "\u{25CF}", app.engine.transport.recording, p.rec, "Record").clicked() {
             actions.push(Action::Transport(TransportRequest::Record));
         }
-        ui.add_space(8.0);
+        divider(ui);
         // Position: bar.beat.
         let s = app.engine.session();
         let bb = s.tempo.bar_beat_at(app.position(), s.sample_rate);
-        counter(ui, &format!("{:>3}.{}", bb.bar, bb.beat), "Bar");
-        // Tempo.
+        counter(ui, &format!("{:>3}.{}", bb.bar, bb.beat), "BAR");
+        // Tempo, in a counter of its own.
         let mut bpm = s.tempo.tempo_at_tick(0);
-        ui.add_space(4.0);
-        let r = ui.add(egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.25).fixed_decimals(1).suffix(" BPM"));
-        if r.changed() {
-            actions.push(Action::Tempo(bpm));
-        }
+        egui::Frame::NONE.fill(p.well).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, p.line)).inner_margin(egui::Margin::symmetric(8, 4)).show(
+            ui,
+            |ui| {
+                ui.label(egui::RichText::new("BPM").color(p.dim).font(FontId::proportional(10.0)));
+                let r = ui.add(
+                    egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.25).fixed_decimals(1).custom_formatter(|v, _| format!("{v:.1}")),
+                );
+                if r.changed() {
+                    actions.push(Action::Tempo(bpm));
+                }
+                r.on_hover_text("Tempo: drag or type");
+            },
+        );
         if let Some(b) = b {
-            ui.add_space(8.0);
-            let label = ui.label(egui::RichText::new("Swing").color(DIM));
-            let mut swing = b.swing * 100.0;
-            let r = ui.add(egui::Slider::new(&mut swing, 0.0..=100.0).show_value(false).trailing_fill(true)).labelled_by(label.id);
-            if r.changed() {
-                let v = swing / 100.0;
+            ui.label(egui::RichText::new("Swing").color(p.dim).small());
+            if let Some(v) = knob(ui, b.swing, 0.0, 1.0, 0.0, "Swing", |v| format!("Swing {:.0}%", v * 100.0)) {
                 actions.push(Action::Stroke("Swing", Box::new(move |b| b.swing = v)));
             }
-            ui.add_space(8.0);
+            divider(ui);
             pattern_picker(ui, b, actions);
-            ui.add_space(8.0);
-            ui.menu_button(egui::RichText::new("New beat").color(TEXT), |ui| {
-                ui.label(egui::RichText::new("Start from a style (you can undo this)").color(DIM).small());
-                for &(name, bpm, about) in beat::TEMPLATES {
-                    if ui.button(format!("{name}  ·  {bpm:.0} BPM")).on_hover_text(about).clicked() {
-                        actions.push(Action::Template(name));
-                        ui.close();
-                    }
-                }
-            });
+            divider(ui);
+            // Panel toggles, as in the classic pattern DAWs' toolbar.
+            if pill(ui, "Browser", !view.hide_browser, p.accent).on_hover_text("Instruments, your samples and starter beats").clicked() {
+                view.hide_browser = !view.hide_browser;
+            }
+            if pill(ui, "Rack", !view.hide_rack, p.accent).on_hover_text("Channel rack: the step sequencer").clicked() {
+                view.hide_rack = !view.hide_rack;
+            }
+            if pill(ui, "Piano", view.piano.is_some(), p.accent2).on_hover_text("Piano roll of the selected instrument").clicked() {
+                view.piano = match view.piano {
+                    Some(_) => None,
+                    None => view
+                        .selected
+                        .and_then(|id| b.channel(id))
+                        .filter(|c| c.sound.pitched())
+                        .or_else(|| b.channels.iter().find(|c| c.sound.pitched()))
+                        .map(|c| c.id),
+                };
+            }
+            if pill(ui, "Mixer", !view.hide_mixer, p.accent).on_hover_text("Channel mixer").clicked() {
+                view.hide_mixer = !view.hide_mixer;
+            }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if b.is_some() && pill(ui, "Export", true, ACCENT).on_hover_text("Save the whole song as an audio file (WAV, MP3, …)").clicked() {
+            if pill(ui, "Studio", false, p.accent).on_hover_text("Tracks, recording and audio editing (F7)").clicked() {
+                actions.push(Action::Window(MainWindow::Edit));
+            }
+            if b.is_some() && pill(ui, "Export", true, p.accent2).on_hover_text("Save the whole song as an audio file (WAV, MP3, …)").clicked() {
                 actions.push(Action::Export);
             }
-            if pill(ui, "Mixer", false, ACCENT).on_hover_text("Full mixer: inserts, sends, routing (F9)").clicked() {
-                actions.push(Action::Window(MainWindow::Mix));
-            }
-            if pill(ui, "Studio", false, ACCENT).on_hover_text("Tracks, recording and audio editing (F7)").clicked() {
-                actions.push(Action::Window(MainWindow::Edit));
+            let now = app.ui.theme;
+            egui::ComboBox::from_id_salt("beat_theme")
+                .selected_text(now.label())
+                .width(72.0)
+                .show_ui(ui, |ui| {
+                    for (mode, about) in [
+                        (crate::theme::ThemeMode::Lyfe, "Pastel blue and pink"),
+                        (crate::theme::ThemeMode::Light, "Bright and clean"),
+                        (crate::theme::ThemeMode::Dark, "Easy on the eyes at night"),
+                        (crate::theme::ThemeMode::System, "Follow your computer"),
+                    ] {
+                        if ui.selectable_label(now == mode, mode.label()).on_hover_text(about).clicked() && now != mode {
+                            actions.push(Action::Theme(mode));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Colours: Lyfe, Light or Dark");
+            if b.is_some() {
+                egui::ComboBox::from_id_salt("beat_new")
+                    .selected_text("New beat")
+                    .width(96.0)
+                    .show_ui(ui, |ui| {
+                        ui.label(egui::RichText::new("Start from a style (you can undo this)").color(p.dim).small());
+                        for &(name, bpm, about) in beat::TEMPLATES {
+                            if ui.selectable_label(false, format!("{name}  ·  {bpm:.0} BPM")).on_hover_text(about).clicked() {
+                                actions.push(Action::Template(name));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Start a new beat from a style");
             }
         });
     });
 }
 
 fn counter(ui: &mut Ui, text: &str, label: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(86.0, 34.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::same(8), Color32::from_rgb(10, 10, 14));
-    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), DIM);
-    ui.painter().text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, text, FontId::monospace(16.0), PLAY);
+    let p = pal();
+    let (r, _) = ui.allocate_exact_size(vec2(92.0, 34.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::same(10), p.well);
+    ui.painter().rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, p.line), StrokeKind::Inside);
+    ui.painter().text(pos2(r.left() + 9.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(10.0), p.dim);
+    ui.painter().text(pos2(r.right() - 9.0, r.center().y), Align2::RIGHT_CENTER, text, FontId::monospace(16.0), p.counter);
 }
 
 fn pattern_picker(ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
     let current = b.pattern(b.current);
     let name = current.map_or_else(|| "Pattern".to_string(), |p| p.name.clone());
-    let label = ui.label(egui::RichText::new("Pattern").color(DIM));
+    if let Some(p) = current {
+        let (sw, _) = ui.allocate_exact_size(vec2(10.0, 22.0), Sense::hover());
+        ui.painter().rect_filled(Rect::from_center_size(sw.center(), vec2(10.0, 10.0)), CornerRadius::same(3), crate::theme::rgb(p.color));
+    }
+    let label = ui.label(egui::RichText::new("Pattern").color(pal().dim));
     egui::ComboBox::from_id_salt("beat_pattern_pick")
         .selected_text(name)
-        .width(140.0)
+        .width(120.0)
         .show_ui(ui, |ui| {
             for p in &b.patterns {
                 let id = p.id;
@@ -475,7 +749,7 @@ fn pattern_picker(ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
         })
         .response
         .labelled_by(label.id);
-    if icon_button(ui, "+", false, CARD, "New pattern").clicked() {
+    if icon_button(ui, "+", false, pal().card, "New pattern").clicked() {
         actions.push(Action::Edit(
             "New Pattern",
             Box::new(|b| {
@@ -484,25 +758,78 @@ fn pattern_picker(ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
             }),
         ));
     }
-    if pill(ui, "Clone", false, ACCENT).on_hover_text("Copy this pattern into a new one").clicked() {
-        let from = b.current;
-        actions.push(Action::Edit(
-            "Clone Pattern",
-            Box::new(move |b| {
-                let id = b.add_pattern(Some(from));
-                b.current = id;
-            }),
-        ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Browser
+
+/// One clickable row in the browser: a colour dot, the name and a dim tag on the right.
+fn browser_row(ui: &mut Ui, name: &str, tag: &str, dot: Color32) -> egui::Response {
+    let p = pal();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(6), p.card_hi);
     }
+    ui.painter().circle_filled(pos2(r.left() + 9.0, r.center().y), 3.5, dot);
+    let galley = ui.painter().layout_no_wrap(tag.to_string(), FontId::proportional(10.0), p.dim);
+    let tag_w = galley.size().x;
+    let name_r = Rect::from_min_max(pos2(r.left() + 19.0, r.top()), pos2(r.right() - tag_w - 10.0, r.bottom()));
+    ui.painter().with_clip_rect(name_r).text(pos2(name_r.left(), r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), p.text);
+    ui.painter().galley(pos2(r.right() - tag_w - 6.0, r.center().y - galley.size().y / 2.0), galley, p.dim);
+    resp
+}
+
+/// The browser panel: instruments to add, the sample library and starter beats.
+fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<Action>) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        heading(ui, "Browser");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Hide").on_hover_text("Hide the browser").clicked() {
+                view.hide_browser = true;
+            }
+        });
+    });
+    ui.label(egui::RichText::new("Click anything to add it to the channel rack").color(p.dim).small());
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical().id_salt("beat_browser_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        egui::CollapsingHeader::new(egui::RichText::new("Instruments").color(p.text).strong()).id_salt("browse_instruments").default_open(true).show(ui, |ui| {
+            for &(name, note) in DRUM_VOICES {
+                if browser_row(ui, name, "drum", p.accent).clicked() {
+                    actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
+                }
+            }
+            if browser_row(ui, "808 Bass", "808", p.accent2).on_hover_text("Deep sub bass with slides").clicked() {
+                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
+            }
+            if browser_row(ui, "Synth", "synth", p.accent2).on_hover_text("Keys, leads and pads").clicked() {
+                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
+            }
+            if browser_row(ui, "Sampler", "your sound", p.play).on_hover_text("An empty sampler: drop or load your own sound").clicked() {
+                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Sample", Sound::Sample))));
+            }
+        });
+        egui::CollapsingHeader::new(egui::RichText::new("Samples").color(p.text).strong()).id_salt("browse_samples").default_open(true).show(ui, |ui| {
+            view.browser.show_inline(app, ui, actions);
+        });
+        egui::CollapsingHeader::new(egui::RichText::new("Starter beats").color(p.text).strong()).id_salt("browse_templates").default_open(false).show(ui, |ui| {
+            ui.label(egui::RichText::new("Replaces the beat (you can undo this)").color(p.dim).small());
+            for &(name, bpm, about) in beat::TEMPLATES {
+                if browser_row(ui, name, &format!("{bpm:.0} BPM"), p.accent).on_hover_text(about).clicked() {
+                    actions.push(Action::Template(name));
+                }
+            }
+        });
+    });
 }
 
 fn no_beat(ui: &mut Ui, actions: &mut Vec<Action>) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.3);
-        ui.label(egui::RichText::new("This project has no beat yet").color(TEXT).font(FontId::proportional(20.0)));
-        ui.label(egui::RichText::new("Start one: a drum kit and a bass in a channel rack, with a pattern ready to play.").color(DIM));
+        ui.label(egui::RichText::new("This project has no beat yet").color(pal().text).font(FontId::proportional(20.0)));
+        ui.label(egui::RichText::new("Start one: a drum kit and a bass in a channel rack, with a pattern ready to play.").color(pal().dim));
         ui.add_space(12.0);
-        if pill(ui, "Start a beat", true, ACCENT).clicked() {
+        if pill(ui, "Start a beat", true, pal().accent).clicked() {
             actions.push(Action::Edit("Start Beat", Box::new(|_| {})));
         }
     });
@@ -514,21 +841,21 @@ fn no_beat(ui: &mut Ui, actions: &mut Vec<Action>) {
 fn rack_width(b: &Beat) -> f32 {
     let steps = b.pattern(b.current).map_or(16, |p| p.steps.min(32));
     let groups = f32::from(steps.div_ceil(4));
-    20.0 + 14.0 + 2.0 * 30.0 + 26.0 + NAME_W + f32::from(steps) * (STEP_W + STEP_GAP) + groups * GROUP_GAP + 24.0
+    20.0 + 30.0 + 14.0 + 2.0 * 30.0 + 26.0 + NAME_W + f32::from(steps) * (STEP_W + STEP_GAP) + groups * GROUP_GAP + 24.0
 }
 
 fn channel_rack(app: &mut SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action>) {
     let Some(p) = b.pattern(b.current).cloned() else { return };
     // Header: pattern name, length, helpers.
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Channel rack").color(TEXT).font(FontId::proportional(15.0)).strong());
+        heading(ui, "Channel rack");
         ui.add_space(8.0);
         let (sw, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
         ui.painter().rect_filled(sw, CornerRadius::same(3), crate::theme::rgb(p.color));
-        ui.label(egui::RichText::new(&p.name).color(TEXT));
+        ui.label(egui::RichText::new(&p.name).color(pal().text));
         ui.add_space(8.0);
         let pid = p.id;
-        let label = ui.label(egui::RichText::new("Length").color(DIM));
+        let label = ui.label(egui::RichText::new("Length").color(pal().dim));
         egui::ComboBox::from_id_salt("beat_steps")
             .selected_text(format!("{} steps", p.steps))
             .width(90.0)
@@ -550,10 +877,12 @@ fn channel_rack(app: &mut SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, acti
             ui.add_space(ROW_GAP);
         }
         ui.add_space(6.0);
-        add_channel_button(ui, actions);
-        if ui.button("Sample browser…").clicked() {
-            view.browser.open = true;
-        }
+        ui.horizontal(|ui| {
+            add_channel_button(ui, actions);
+            if ui.button("Browse samples…").on_hover_text("Open the browser: your sample packs, ready to listen to").clicked() {
+                view.hide_browser = false;
+            }
+        });
     });
 }
 
@@ -596,11 +925,11 @@ fn channel_row(
         let solo = mixer.as_ref().is_some_and(|m| m.solo);
         let (r, resp) = ui.allocate_exact_size(vec2(14.0, STEP_H), Sense::click());
         let led = if solo {
-            Color32::from_rgb(240, 200, 60)
+            pal().solo
         } else if muted {
-            LINE
+            pal().line
         } else {
-            PLAY
+            pal().play
         };
         ui.painter().circle_filled(r.center(), 5.0, led);
         let resp = resp.on_hover_text("Click: mute · Right-click: solo");
@@ -637,12 +966,12 @@ fn knob(ui: &mut Ui, value: f32, min: f32, max: f32, default: f32, name: &str, f
     let a0 = std::f32::consts::PI * 0.75;
     let sweep = std::f32::consts::PI * 1.5;
     let painter = ui.painter();
-    painter.circle_filled(c, rad, CARD_HI);
+    painter.circle_filled(c, rad, pal().card_hi);
     let n = 24;
     let pts: Vec<Pos2> = (0..=n).map(|i| a0 + sweep * t * i as f32 / n as f32).map(|a| c + vec2(a.cos(), a.sin()) * (rad - 1.5)).collect();
-    painter.add(egui::Shape::line(pts, Stroke::new(2.5, ACCENT)));
+    painter.add(egui::Shape::line(pts, Stroke::new(2.5, pal().accent)));
     let a = a0 + sweep * t;
-    painter.line_segment([c, c + vec2(a.cos(), a.sin()) * (rad - 3.0)], Stroke::new(1.5, TEXT));
+    painter.line_segment([c, c + vec2(a.cos(), a.sin()) * (rad - 3.0)], Stroke::new(1.5, pal().text));
     let resp = resp.on_hover_text(format!("{} (drag; double-click resets)", fmt(value)));
     let _ = name;
     if resp.double_clicked() {
@@ -684,7 +1013,7 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
     let color = crate::theme::rgb(soundcraft_model::TRACK_COLORS[idx % soundcraft_model::TRACK_COLORS.len()]);
     let (r, resp) = ui.allocate_exact_size(vec2(NAME_W, STEP_H), Sense::click());
     let selected = view.selected == Some(id);
-    ui.painter().rect_filled(r, CornerRadius::same(6), if selected { CARD_HI } else { CARD });
+    ui.painter().rect_filled(r, CornerRadius::same(6), if selected { pal().card_hi } else { pal().card });
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, color);
     let tag = match c.sound {
         Sound::Drum { .. } => "",
@@ -692,9 +1021,9 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
         Sound::Bass808 => "808",
         Sound::Synth { .. } => "SYN",
     };
-    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &c.name, FontId::proportional(13.0), TEXT);
+    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &c.name, FontId::proportional(13.0), pal().text);
     if !tag.is_empty() {
-        ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, tag, FontId::proportional(9.0), DIM);
+        ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, tag, FontId::proportional(9.0), pal().dim);
     }
     if let (Sound::Sample, Some(t)) = (&c.sound, c.track) {
         crate::panels::sampler_window::drop_target(app, ui.ctx(), r, TrackId(t));
@@ -837,7 +1166,7 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
     let pid = p.id;
     let cid = c.id;
     let pitched = c.sound.pitched();
-    let pattern_color = crate::theme::rgb(p.color);
+    let colors = pal();
     let _ = b;
     for i in 0..n {
         if i > 0 && i % 4 == 0 {
@@ -846,30 +1175,22 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
         let step = p.step(cid, i);
         let (r, resp) = ui.allocate_exact_size(vec2(STEP_W, STEP_H), Sense::click_and_drag());
         let group = (i / 4) % 2 == 0;
-        let fill = if step.on {
-            let k = 0.45 + 0.55 * f32::from(step.vel) / 127.0;
-            Color32::from_rgb(
-                (f32::from(pattern_color.r()) * k) as u8,
-                (f32::from(pattern_color.g()) * k) as u8,
-                (f32::from(pattern_color.b()) * k) as u8,
-            )
-        } else if group {
-            STEP_OFF_A
-        } else {
-            STEP_OFF_B
-        };
+        // Lit steps follow the palette: blue in the blue groups of four, pink in the pink ones,
+        // fainter for softer hits.
+        let (off, lit) = if group { (colors.step_a, colors.accent) } else { (colors.step_b, colors.accent2) };
+        let fill = if step.on { off.lerp_to_gamma(lit, 0.45 + 0.55 * f32::from(step.vel) / 127.0) } else { off };
         let painter = ui.painter();
         painter.rect_filled(r, CornerRadius::same(5), fill);
         if playing == Some(i) {
-            painter.rect_stroke(r, CornerRadius::same(5), Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(5), Stroke::new(2.0, pal().accent2), StrokeKind::Inside);
         } else if resp.hovered() {
-            painter.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, TEXT.gamma_multiply(0.5)), StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0, pal().text.gamma_multiply(0.5)), StrokeKind::Inside);
         }
         if step.on && pitched && step.pitch != 0 {
             painter.text(r.center(), Align2::CENTER_CENTER, format!("{:+}", step.pitch), FontId::proportional(9.5), Color32::WHITE);
         }
         if step.on && step.slide && matches!(c.sound, Sound::Bass808) {
-            painter.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, TEXT));
+            painter.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, pal().text));
         }
         // Painting: press decides on/off, dragging across other steps paints the same.
         let pointer_over = ui.ctx().input(|inp| inp.pointer.interact_pos()).is_some_and(|pos| r.contains(pos));
@@ -938,8 +1259,8 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
 }
 
 fn add_channel_button(ui: &mut Ui, actions: &mut Vec<Action>) {
-    ui.menu_button(egui::RichText::new("+  Add channel").color(TEXT), |ui| {
-        ui.label(egui::RichText::new("Drums").color(DIM));
+    ui.menu_button(egui::RichText::new("+  Add channel").color(pal().text), |ui| {
+        ui.label(egui::RichText::new("Drums").color(pal().dim));
         for &(name, note) in DRUM_VOICES {
             if ui.button(name).clicked() {
                 actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
@@ -974,8 +1295,18 @@ fn add_channel(b: &mut Beat, name: &str, sound: Sound) {
 
 fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Patterns").color(TEXT).font(FontId::proportional(14.0)).strong());
+        heading(ui, "Patterns");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let from = b.current;
+            if ui.small_button("Clone").on_hover_text("Copy this pattern into a new one").clicked() {
+                actions.push(Action::Edit(
+                    "Clone Pattern",
+                    Box::new(move |b| {
+                        let id = b.add_pattern(Some(from));
+                        b.current = id;
+                    }),
+                ));
+            }
             if ui.small_button("+").on_hover_text("New pattern").clicked() {
                 actions.push(Action::Edit(
                     "New Pattern",
@@ -987,7 +1318,7 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
             }
         });
     });
-    ui.label(egui::RichText::new("Click to edit · then click the playlist to place it").color(DIM).small());
+    ui.label(egui::RichText::new("Click to edit · then click the playlist to place it").color(pal().dim).small());
     ui.add_space(6.0);
     egui::ScrollArea::vertical().id_salt("pattern_list").auto_shrink([false, false]).show(ui, |ui| {
         for p in &b.patterns {
@@ -1019,11 +1350,11 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 r,
                 CornerRadius::same(6),
                 if on {
-                    CARD_HI
+                    pal().card_hi
                 } else if resp.hovered() {
-                    CARD
+                    pal().card
                 } else {
-                    PANEL
+                    pal().panel
                 },
             );
             ui.painter().rect_filled(
@@ -1031,8 +1362,8 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 CornerRadius::same(3),
                 crate::theme::rgb(p.color),
             );
-            ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &p.name, FontId::proportional(13.0), TEXT);
-            ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{}b", p.bars()), FontId::proportional(10.0), DIM);
+            ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &p.name, FontId::proportional(13.0), pal().text);
+            ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{}b", p.bars()), FontId::proportional(10.0), pal().dim);
             let resp = resp.on_hover_text("Click to edit · Double-click to rename · Right-click for more");
             if resp.clicked() && !on {
                 actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
@@ -1090,9 +1421,8 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
 
 fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        ui.label(egui::RichText::new("Playlist").color(TEXT).font(FontId::proportional(15.0)).strong());
-        ui.label(egui::RichText::new("Click: place the current pattern · Drag: move · Right-click: remove · Ctrl+wheel: zoom").color(DIM).small());
+        heading(ui, "Playlist");
+        ui.label(egui::RichText::new("Click: place the current pattern · Drag: move · Right-click: remove · Ctrl+wheel: zoom").color(pal().dim).small());
     });
     let lanes = b.lanes(12) + 2;
     let bars = (b.song_bars() + 16).max(32);
@@ -1112,19 +1442,19 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
         // Lanes.
         for l in 0..lanes {
             let r = Rect::from_min_size(pos2(rect.left(), lane_top(f32::from(l))), vec2(width, LANE_H));
-            painter.rect_filled(r, 0.0, if l % 2 == 0 { BG } else { Color32::from_rgb(20, 20, 27) });
+            painter.rect_filled(r, 0.0, if l % 2 == 0 { pal().bg } else { pal().lane_alt });
             let head = Rect::from_min_size(r.min, vec2(LANE_HEAD_W, LANE_H));
-            painter.rect_filled(head.shrink(2.0), CornerRadius::same(6), CARD);
-            painter.text(pos2(head.left() + 10.0, head.center().y), Align2::LEFT_CENTER, format!("Track {}", l + 1), FontId::proportional(12.0), DIM);
+            painter.rect_filled(head.shrink(2.0), CornerRadius::same(8), pal().card);
+            painter.text(pos2(head.left() + 10.0, head.center().y), Align2::LEFT_CENTER, format!("Track {}", l + 1), FontId::proportional(12.0), pal().dim);
         }
         // Bar grid and ruler.
-        painter.rect_filled(Rect::from_min_size(rect.min, vec2(width, RULER_H)), 0.0, PANEL);
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(width, RULER_H)), 0.0, pal().panel);
         for bar in 0..=bars {
             let x = x_of(bar as f32);
             let strong = bar % 4 == 0;
             painter.line_segment(
                 [pos2(x, rect.top() + RULER_H), pos2(x, rect.bottom())],
-                Stroke::new(1.0, if strong { LINE } else { LINE.gamma_multiply(0.5) }),
+                Stroke::new(1.0, if strong { pal().line } else { pal().line.gamma_multiply(0.5) }),
             );
             if bar < bars {
                 painter.text(
@@ -1132,14 +1462,14 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                     Align2::LEFT_CENTER,
                     format!("{}", bar + 1),
                     FontId::proportional(11.0),
-                    if strong { TEXT } else { DIM },
+                    if strong { pal().text } else { pal().dim },
                 );
             }
         }
         // Song length.
         if b.song_bars() > 0 {
             let x = x_of(b.song_bars() as f32);
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5, ACCENT.gamma_multiply(0.6)));
+            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.5, pal().accent.gamma_multiply(0.6)));
         }
         // Clips.
         let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
@@ -1173,10 +1503,10 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             let bar_f = (bb.bar - 1) as f32 + ((bb.beat - 1) as f32 + bb.tick as f32 / soundcraft_time::TICKS_PER_QUARTER as f32) / 4.0;
             if b.song_mode {
                 let x = x_of(bar_f.max(0.0));
-                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, PLAY));
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, pal().play));
                 painter.add(egui::Shape::convex_polygon(
                     vec![pos2(x - 6.0, rect.top()), pos2(x + 6.0, rect.top()), pos2(x, rect.top() + 9.0)],
-                    PLAY,
+                    pal().play,
                     Stroke::NONE,
                 ));
             }
@@ -1255,7 +1585,7 @@ fn clip_shape(painter: &egui::Painter, r: Rect, p: &Pattern, b: &Beat, current: 
     painter.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 16.0)), CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, base);
     painter.text(pos2(r.left() + 6.0, r.top() + 8.0), Align2::LEFT_CENTER, &p.name, FontId::proportional(11.0), Color32::WHITE);
     if current {
-        painter.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+        painter.rect_stroke(r, CornerRadius::same(6), Stroke::new(2.0, pal().text), StrokeKind::Inside);
     }
     // Mini steps: one row per channel that plays.
     let rows: Vec<&Channel> = b.channels.iter().filter(|c| p.rows.get(&c.id).is_some_and(|r| r.iter().any(|s| s.on))).collect();
@@ -1284,43 +1614,84 @@ fn clip_shape(painter: &egui::Painter, r: Rect, p: &Pattern, b: &Beat, current: 
 // Mixer strip
 
 fn mixer_strip(app: &SoundApp, ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        heading(ui, "Mixer");
+        ui.label(egui::RichText::new("Drag a fader · double-click resets · M mutes · S solos").color(pal().dim).small());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Full mixer").on_hover_text("Inserts, effects, sends and routing (F9)").clicked() {
+                actions.push(Action::Window(MainWindow::Mix));
+            }
+        });
+    });
     egui::ScrollArea::horizontal().id_salt("beat_mixer_scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal(|ui| {
-            for c in &b.channels {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (i, c) in b.channels.iter().enumerate() {
                 let Some(t) = c.track.map(TrackId) else { continue };
                 let Some(tr) = app.engine.session().track(t) else { continue };
-                strip(app, ui, t, &c.name, tr.mixer.volume_db, tr.mixer.mute, tr.mixer.solo, actions);
+                let color = crate::theme::rgb(soundcraft_model::TRACK_COLORS[i % soundcraft_model::TRACK_COLORS.len()]);
+                strip(app, ui, t, &c.name, color, Fader::of(&tr.mixer.pan, tr.mixer.volume_db, tr.mixer.mute, tr.mixer.solo), actions);
             }
             if let Some(master) = app.engine.session().tracks.iter().find(|t| t.kind == soundcraft_model::TrackKind::Master) {
-                ui.add_space(12.0);
-                strip(app, ui, master.id, "Master", master.mixer.volume_db, master.mixer.mute, master.mixer.solo, actions);
+                ui.add_space(10.0);
+                strip(app, ui, master.id, "Master", pal().accent2, Fader::of(&master.mixer.pan, master.mixer.volume_db, master.mixer.mute, master.mixer.solo), actions);
             }
         });
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, volume: f32, mute: bool, solo: bool, actions: &mut Vec<Action>) {
-    egui::Frame::NONE.fill(CARD).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-        ui.set_width(74.0);
+/// What a mixer strip shows of a track's mixer.
+struct Fader {
+    pan: Vec<f32>,
+    volume_db: f32,
+    mute: bool,
+    solo: bool,
+}
+
+impl Fader {
+    fn of(pan: &[f32], volume_db: f32, mute: bool, solo: bool) -> Self {
+        Self { pan: pan.to_vec(), volume_db, mute, solo }
+    }
+}
+
+fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, color: Color32, mixer: Fader, actions: &mut Vec<Action>) {
+    let p = pal();
+    egui::Frame::NONE.fill(p.card).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(6, 5)).show(ui, |ui| {
+        ui.set_width(70.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(name).color(TEXT).small());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let (bar, _) = ui.allocate_exact_size(vec2(58.0, 4.0), Sense::hover());
+            ui.painter().rect_filled(bar, CornerRadius::same(2), color);
+            let short: String = name.chars().take(10).collect();
+            ui.label(egui::RichText::new(short).color(p.text).small()).on_hover_text(name);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
+                ui.add_space(10.0);
+                let pan = mixer.pan.first().copied().unwrap_or(0.0);
+                if let Some(v) = knob(ui, pan, -1.0, 1.0, 0.0, "Pan", |v| format!("Pan {:+.0}", v * 100.0)) {
+                    actions.push(Action::Mixer(t, MixerChange::Pan(v)));
+                }
+                ui.label(egui::RichText::new(format!("{:+.0}", mixer.volume_db)).color(p.dim).font(FontId::monospace(9.5)));
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().slider_width = 70.0;
+                ui.add_space(8.0);
                 // Meter.
                 let level = app.meters.get(&t).map_or(0.0, |m| m.level[0].max(m.level[1]));
-                let (mr, _) = ui.allocate_exact_size(vec2(6.0, 84.0), Sense::hover());
-                ui.painter().rect_filled(mr, CornerRadius::same(2), Color32::from_rgb(10, 10, 14));
+                let (mr, _) = ui.allocate_exact_size(vec2(7.0, 70.0), Sense::hover());
+                ui.painter().rect_filled(mr, CornerRadius::same(3), p.well);
+                ui.painter().rect_stroke(mr, CornerRadius::same(3), Stroke::new(1.0, p.line), StrokeKind::Inside);
                 let h = (level.clamp(0.0, 1.0)) * mr.height();
                 let col = if level > 0.98 {
-                    REC
+                    p.rec
                 } else if level > 0.7 {
-                    Color32::from_rgb(240, 200, 60)
+                    p.solo
                 } else {
-                    PLAY
+                    p.play
                 };
-                ui.painter().rect_filled(Rect::from_min_max(pos2(mr.left(), mr.bottom() - h), mr.max), CornerRadius::same(2), col);
-                let mut v = volume;
+                ui.painter().rect_filled(Rect::from_min_max(pos2(mr.left(), mr.bottom() - h), mr.max), CornerRadius::same(3), col);
+                let mut v = mixer.volume_db;
                 let r = ui.add(egui::Slider::new(&mut v, -60.0..=12.0).vertical().show_value(false).trailing_fill(true));
                 if r.changed() {
                     actions.push(Action::Mixer(t, MixerChange::Volume(v)));
@@ -1328,21 +1699,25 @@ fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, volume: f32, mute:
                 if r.double_clicked() {
                     actions.push(Action::Mixer(t, MixerChange::Volume(0.0)));
                 }
-                r.on_hover_text(format!("{volume:+.1} dB"));
+                r.on_hover_text(format!("{:+.1} dB", mixer.volume_db));
             });
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_space(6.0);
+                let on_text = |on: bool, s: &str| egui::RichText::new(s).small().color(if on { Color32::WHITE } else { p.text });
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("M").small()).fill(if mute { Color32::from_rgb(200, 150, 40) } else { CARD_HI }))
+                    .add(egui::Button::new(on_text(mixer.mute, "M")).fill(if mixer.mute { p.mute } else { p.card_hi }).min_size(vec2(24.0, 20.0)))
+                    .on_hover_text("Mute")
                     .clicked()
                 {
-                    actions.push(Action::Mixer(t, MixerChange::Mute(!mute)));
+                    actions.push(Action::Mixer(t, MixerChange::Mute(!mixer.mute)));
                 }
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("S").small()).fill(if solo { Color32::from_rgb(60, 140, 220) } else { CARD_HI }))
+                    .add(egui::Button::new(on_text(mixer.solo, "S")).fill(if mixer.solo { p.accent } else { p.card_hi }).min_size(vec2(24.0, 20.0)))
+                    .on_hover_text("Solo")
                     .clicked()
                 {
-                    actions.push(Action::Mixer(t, MixerChange::Solo(!solo)));
+                    actions.push(Action::Mixer(t, MixerChange::Solo(!mixer.solo)));
                 }
             });
         });
@@ -1376,7 +1751,7 @@ fn claim_sample_drops(app: &mut SoundApp, ctx: &egui::Context, rack: Rect, actio
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("beat_rack_drop"))).rect_stroke(
             rack.shrink(2.0),
             CornerRadius::same(8),
-            Stroke::new(2.0, ACCENT),
+            Stroke::new(2.0, pal().accent),
             StrokeKind::Inside,
         );
     }
@@ -1421,18 +1796,18 @@ fn piano_button(ui: &mut Ui, p: &Pattern, c: &Channel, view: &mut View) {
         r,
         CornerRadius::same(5),
         if open {
-            ACCENT
+            pal().accent
         } else if resp.hovered() {
-            CARD_HI
+            pal().card_hi
         } else {
-            CARD
+            pal().card
         },
     );
     // Three white keys and two black ones.
     let keys = Rect::from_center_size(r.center(), vec2(14.0, 14.0));
     for i in 0..3 {
         let k = Rect::from_min_size(keys.min + vec2(i as f32 * 4.7, 0.0), vec2(4.0, 14.0));
-        painter.rect_filled(k, CornerRadius::same(1), if has_notes { Color32::WHITE } else { TEXT.gamma_multiply(0.7) });
+        painter.rect_filled(k, CornerRadius::same(1), if has_notes { Color32::WHITE } else { pal().text.gamma_multiply(0.7) });
     }
     for i in [0.0f32, 1.0] {
         painter.rect_filled(Rect::from_min_size(keys.min + vec2(3.2 + i * 4.7, 0.0), vec2(2.6, 8.0)), CornerRadius::ZERO, Color32::BLACK);
@@ -1460,7 +1835,7 @@ fn piano_roll(ctx: &egui::Context, b: &Beat, view: &mut View, actions: &mut Vec<
         .open(&mut open)
         .default_size([900.0, 520.0])
         .min_size([420.0, 260.0])
-        .frame(egui::Frame::window(&ctx.global_style()).fill(PANEL))
+        .frame(egui::Frame::window(&ctx.global_style()).fill(pal().panel))
         .show(ctx, |ui| {
             piano_toolbar(ui, view);
             if matches!(c.sound, Sound::Bass808) {
@@ -1476,7 +1851,7 @@ fn piano_roll(ctx: &egui::Context, b: &Beat, view: &mut View, actions: &mut Vec<
 
 fn piano_toolbar(ui: &mut Ui, view: &mut View) {
     ui.horizontal(|ui| {
-        let len_label = ui.label(egui::RichText::new("Note length").color(DIM));
+        let len_label = ui.label(egui::RichText::new("Note length").color(pal().dim));
         let len = if view.note_len == 0 { beat::STEP_TICKS as u32 } else { view.note_len };
         let label = |t: u32| match t / beat::STEP_TICKS as u32 {
             1 => "1/16".to_string(),
@@ -1500,7 +1875,7 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             .response
             .labelled_by(len_label.id);
         ui.add_space(10.0);
-        let scale_label = ui.label(egui::RichText::new("Scale").color(DIM));
+        let scale_label = ui.label(egui::RichText::new("Scale").color(pal().dim));
         let scale_name = |s: (u8, u8)| match s.1 {
             0 => "Off".to_string(),
             1 => format!("{} major", NOTE_NAMES[usize::from(s.0 % 12)]),
@@ -1524,7 +1899,7 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             .response
             .labelled_by(scale_label.id);
         ui.add_space(10.0);
-        let chord_label = ui.label(egui::RichText::new("Chord stamp").color(DIM));
+        let chord_label = ui.label(egui::RichText::new("Chord stamp").color(pal().dim));
         let chords = ["Single note", "Major", "Minor", "Seventh"];
         egui::ComboBox::from_id_salt("pr_chord")
             .selected_text(chords[usize::from(view.chord.min(3))])
@@ -1539,7 +1914,7 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             .response
             .labelled_by(chord_label.id);
         ui.add_space(10.0);
-        ui.label(egui::RichText::new("Click: draw · Drag: move · Drag right edge: length · Right-click: delete").color(DIM).small());
+        ui.label(egui::RichText::new("Click: draw · Drag: move · Drag right edge: length · Right-click: delete").color(pal().dim).small());
     });
 }
 
@@ -1608,16 +1983,16 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
         for k in PR_BOTTOM_KEY..=PR_TOP_KEY {
             let y = y_of(k);
             let row = Rect::from_min_size(pos2(rect.left() + PR_KEYS_W, y), vec2(width - PR_KEYS_W, KEY_H));
-            let base = if is_black(k) { Color32::from_rgb(20, 20, 27) } else { Color32::from_rgb(28, 28, 37) };
-            let fill = if view.scale.1 != 0 && in_scale(k, view.scale) { base.lerp_to_gamma(ACCENT, 0.12) } else { base };
+            let base = if is_black(k) { pal().roll_black } else { pal().roll_white };
+            let fill = if view.scale.1 != 0 && in_scale(k, view.scale) { base.lerp_to_gamma(pal().accent, 0.12) } else { base };
             painter.rect_filled(row, 0.0, fill);
-            painter.line_segment([pos2(row.left(), y + KEY_H), pos2(row.right(), y + KEY_H)], Stroke::new(1.0, Color32::from_rgb(14, 14, 19)));
+            painter.line_segment([pos2(row.left(), y + KEY_H), pos2(row.right(), y + KEY_H)], Stroke::new(1.0, pal().roll_line));
             // Keyboard.
             let key_r = Rect::from_min_size(pos2(rect.left(), y), vec2(PR_KEYS_W, KEY_H));
             painter.rect_filled(
                 key_r.shrink2(vec2(0.0, 0.5)),
                 CornerRadius::ZERO,
-                if is_black(k) { Color32::from_rgb(24, 24, 30) } else { Color32::from_rgb(220, 218, 230) },
+                if is_black(k) { pal().key_black } else { pal().key_white },
             );
             if k % 12 == 0 {
                 painter.text(
@@ -1625,7 +2000,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
                     Align2::RIGHT_CENTER,
                     format!("C{}", i32::from(k) / 12 - 1),
                     FontId::proportional(9.0),
-                    Color32::from_rgb(40, 40, 50),
+                    pal().dim,
                 );
             }
         }
@@ -1633,11 +2008,11 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View, 
         for i in 0..=steps {
             let x = rect.left() + PR_KEYS_W + i as f32 * PR_STEP_W;
             let (w, col) = if i % 16 == 0 {
-                (1.5, LINE)
+                (1.5, pal().line)
             } else if i % 4 == 0 {
-                (1.0, LINE.gamma_multiply(0.8))
+                (1.0, pal().line.gamma_multiply(0.8))
             } else {
-                (1.0, LINE.gamma_multiply(0.35))
+                (1.0, pal().line.gamma_multiply(0.35))
             };
             painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(w, col));
         }

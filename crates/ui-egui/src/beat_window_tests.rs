@@ -1,6 +1,7 @@
 use super::*;
 use crate::Services;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 fn harness() -> Harness<'static, SoundApp> {
     let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
@@ -124,4 +125,96 @@ fn a_template_replaces_the_beat_and_sets_the_tempo() {
     // And Undo brings the old beat back.
     assert!(h.state_mut().engine.undo());
     assert!(old.iter().all(|t| h.state().engine.session().track(TrackId(*t)).is_some()));
+}
+
+fn harness_sized(width: f32) -> Harness<'static, SoundApp> {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.ui.window = MainWindow::Beat;
+    let mut h = Harness::builder().with_size(vec2(width, 1000.0)).with_step_dt(1.0 / 60.0).with_context_setup(crate::framework::install_headless).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
+fn view(h: &Harness<'_, SoundApp>) -> View {
+    h.ctx.data(|d| d.get_temp::<View>(view_id())).expect("view stored")
+}
+
+#[test]
+fn the_browser_opens_by_itself_only_on_a_wide_window() {
+    assert!(view(&harness_sized(1600.0)).hide_browser, "a narrow window keeps the playlist wide");
+    let h = harness_sized(1920.0);
+    assert!(!view(&h).hide_browser, "a wide window shows the browser");
+    // The playlist is still drawn beside it.
+    assert!(playlist(&h).width() > 100.0);
+}
+
+#[test]
+fn the_theme_menu_switches_to_the_lyfe_palette_and_back() {
+    let mut h = harness();
+    apply(h.state_mut(), vec![Action::Theme(crate::theme::ThemeMode::Lyfe)]);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.theme, crate::theme::ThemeMode::Lyfe);
+    assert_eq!(crate::theme::palette(), crate::theme::Palette::Lyfe);
+    assert_eq!(pal().bg, LYFE.bg);
+    assert_eq!(crate::theme::Tokens::current().panel_bg, crate::theme::Tokens::LYFE.panel_bg);
+    apply(h.state_mut(), vec![Action::Theme(crate::theme::ThemeMode::Light)]);
+    h.run_steps(2);
+    assert_eq!(pal().bg, LIGHT.bg);
+    apply(h.state_mut(), vec![Action::Theme(crate::theme::ThemeMode::Dark)]);
+    h.run_steps(2);
+    assert_eq!(pal().bg, DARK.bg);
+}
+
+#[test]
+fn every_palette_keeps_text_readable() {
+    fn lum(c: Color32) -> f64 {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+    let contrast = |a: Color32, b: Color32| {
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+    for (name, p) in [("dark", DARK), ("light", LIGHT), ("lyfe", LYFE)] {
+        for (surface, fill) in [("bg", p.bg), ("panel", p.panel), ("card", p.card), ("card_hi", p.card_hi)] {
+            let r = contrast(p.text, fill);
+            assert!(r >= 7.0, "{name}: text on {surface} is {r:.2}:1");
+            let r = contrast(p.dim, fill);
+            assert!(r >= 3.0, "{name}: dim text on {surface} is {r:.2}:1");
+        }
+    }
+}
+
+#[test]
+fn adding_an_instrument_from_the_browser_adds_a_channel() {
+    let mut h = harness();
+    let before = beat(&h).channels.len();
+    apply(h.state_mut(), vec![Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808)))]);
+    h.run_steps(2);
+    let b = beat(&h);
+    assert_eq!(b.channels.len(), before + 1);
+    assert!(b.channels.iter().any(|c| c.name.starts_with("808 Bass") && matches!(c.sound, Sound::Bass808)));
+}
+
+#[test]
+fn the_piano_toggle_opens_the_piano_roll_of_a_pitched_channel() {
+    let mut h = harness();
+    let at = h.get_by_label("Piano").rect().center();
+    press(&mut h, at, egui::PointerButton::Primary);
+    let v = view(&h);
+    let b = beat(&h);
+    let id = v.piano.expect("the piano roll is open");
+    assert!(b.channel(id).is_some_and(|c| c.sound.pitched()));
+    press(&mut h, at, egui::PointerButton::Primary);
+    assert!(view(&h).piano.is_none(), "a second click closes it");
 }

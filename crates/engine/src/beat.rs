@@ -33,8 +33,9 @@ pub const VERSION: u32 = 1;
 
 /// Pattern colours (calm, readable on dark).
 pub const PATTERN_COLORS: [[u8; 3]; 12] = [
-    [108, 79, 224],
-    [79, 141, 247],
+    // Lyfe blue and pink first.
+    [92, 152, 230],
+    [236, 124, 174],
     [45, 190, 170],
     [92, 196, 104],
     [214, 186, 64],

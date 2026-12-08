@@ -2,10 +2,19 @@
 
 use egui::{Color32, FontFamily, FontId};
 use soundcraft_model::EditMode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Whether the Light palette is active. Dark is the default (the incumbent is dark-only).
-static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+/// The active palette (a [`Palette`] as u8). Dark until the app applies the saved setting.
+static PALETTE: AtomicU8 = AtomicU8::new(0);
+
+/// The colours in use: the result of the Appearance setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Palette {
+    Dark = 0,
+    Light = 1,
+    /// Lyfe Sync's own look: soft pastel blue and pink on light surfaces.
+    Lyfe = 2,
+}
 
 /// Unit tests that change or read the process-wide palette must own it until their assertions
 /// finish. The lock is re-entrant per thread, so a test may hold it and still build apps
@@ -75,16 +84,19 @@ pub enum ThemeMode {
     Light,
     #[default]
     Dark,
+    /// Pastel blue and pink: Lyfe Sync's colours.
+    Lyfe,
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+    pub const ALL: [Self; 4] = [Self::Lyfe, Self::Dark, Self::Light, Self::System];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
+            Self::Lyfe => "Lyfe",
         }
     }
 
@@ -94,6 +106,7 @@ impl ThemeMode {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
+            Self::Lyfe => "lyfe",
         }
     }
 
@@ -406,8 +419,65 @@ impl Tokens {
         slot_mark: Color32::from_rgb(92, 95, 102),
     };
 
+    /// Pastel blue and pink on soft light surfaces; Light's values where it has no reason to differ.
+    pub const LYFE: Tokens = Tokens {
+        window_bg: Color32::from_rgb(232, 239, 251),
+        panel_bg: Color32::from_rgb(242, 246, 253),
+        panel_bg2: Color32::from_rgb(250, 251, 255),
+        toolbar_bg: Color32::from_rgb(236, 242, 252),
+        toolbar_group: Color32::from_rgb(247, 249, 255),
+        border: Color32::from_rgb(178, 192, 220),
+        border_light: Color32::from_rgb(210, 220, 238),
+        text: Color32::from_rgb(40, 46, 74),
+        text_dim: Color32::from_rgb(96, 106, 140),
+        text_dark: Color32::from_rgb(30, 34, 56),
+        header_text: Color32::from_rgb(44, 50, 80),
+        counter_bg: Color32::from_rgb(255, 255, 255),
+        counter_text: Color32::from_rgb(58, 116, 196),
+        counter_label: Color32::from_rgb(96, 106, 140),
+        accent: Color32::from_rgb(86, 146, 226),
+        accent_dark: Color32::from_rgb(62, 118, 196),
+        button: Color32::from_rgb(230, 238, 251),
+        button_hi: Color32::from_rgb(214, 228, 250),
+        button_border: Color32::from_rgb(178, 192, 220),
+        name_field: Color32::from_rgb(255, 255, 255),
+        name_field_sel: Color32::from_rgb(252, 230, 240),
+        ruler_bg: Color32::from_rgb(228, 236, 250),
+        ruler_label_bg: Color32::from_rgb(228, 236, 250),
+        ruler_text: Color32::from_rgb(60, 68, 100),
+        ruler_tick: Color32::from_rgb(150, 164, 196),
+        tempo_ruler: Color32::from_rgb(236, 150, 188),
+        meter_ruler: Color32::from_rgb(130, 180, 240),
+        marker_ruler: Color32::from_rgb(236, 240, 250),
+        playlist_bg: Color32::from_rgb(248, 250, 255),
+        playlist_alt: Color32::from_rgb(240, 245, 253),
+        grid_line: Color32::from_rgb(222, 230, 244),
+        bar_line: Color32::from_rgb(196, 208, 232),
+        selection: Color32::from_rgba_premultiplied(120, 150, 205, 90),
+        playhead: Color32::from_rgb(226, 92, 148),
+        playback: Color32::from_rgb(120, 130, 160),
+        row_selected: Color32::from_rgb(214, 228, 250),
+        header_selected: Color32::from_rgb(224, 234, 252),
+        strip_selected: Color32::from_rgb(250, 226, 238),
+        menu_bar: Color32::from_rgb(244, 247, 254),
+        strip_bg: Color32::from_rgb(240, 244, 252),
+        strip_section: Color32::from_rgb(248, 250, 255),
+        slot_bg: Color32::from_rgb(234, 240, 252),
+        universe_bg: Color32::from_rgb(232, 239, 251),
+        knob_bg: Color32::from_rgb(255, 255, 255),
+        slot_well: Color32::from_rgb(236, 242, 252),
+        slot_empty: Color32::from_rgb(226, 234, 250),
+        slot_face: [Color32::from_rgb(255, 255, 255), Color32::from_rgb(232, 238, 251)],
+        slot_bypassed: [Color32::from_rgb(252, 226, 238), Color32::from_rgb(244, 200, 222)],
+        ..Self::LIGHT
+    };
+
     pub fn current() -> Tokens {
-        if is_light() { Self::LIGHT } else { Self::DARK }
+        match palette() {
+            Palette::Dark => Self::DARK,
+            Palette::Light => Self::LIGHT,
+            Palette::Lyfe => Self::LYFE,
+        }
     }
 
     /// Fill of the edit-mode key while `mode` is the active one.
@@ -424,16 +494,34 @@ impl Tokens {
     }
 }
 
-/// Whether the Light palette is the active one.
+/// The active palette.
+pub fn palette() -> Palette {
+    match PALETTE.load(Ordering::Relaxed) {
+        1 => Palette::Light,
+        2 => Palette::Lyfe,
+        _ => Palette::Dark,
+    }
+}
+
+/// Whether the active palette has light surfaces (Light or Lyfe).
 pub fn is_light() -> bool {
-    LIGHT_THEME.load(Ordering::Relaxed)
+    palette() != Palette::Dark
+}
+
+/// The palette `mode` asks for now.
+pub fn wants_palette(ctx: &egui::Context, mode: ThemeMode) -> Palette {
+    match mode {
+        ThemeMode::Lyfe => Palette::Lyfe,
+        _ if wants_light(ctx, mode) => Palette::Light,
+        _ => Palette::Dark,
+    }
 }
 
 /// Resolve each frame from the integration's current OS appearance, or on Linux the desktop's own
 /// setting when egui reports none. Unknown uses Dark.
 pub fn wants_light(ctx: &egui::Context, mode: ThemeMode) -> bool {
     match mode {
-        ThemeMode::Light => true,
+        ThemeMode::Light | ThemeMode::Lyfe => true,
         ThemeMode::Dark => false,
         ThemeMode::System => crate::appearance::resolve(ctx.system_theme(), || crate::appearance::desktop_theme(ctx)) == Some(egui::Theme::Light),
     }
@@ -488,7 +576,13 @@ pub fn mono(size: f32) -> FontId {
 
 /// Make `light` (or dark) the active palette and apply its visuals. Call only when it changes.
 pub fn apply(ctx: &egui::Context, light: bool) {
-    LIGHT_THEME.store(light, Ordering::Relaxed);
+    apply_palette(ctx, if light { Palette::Light } else { Palette::Dark });
+}
+
+/// Make `palette` the active one and apply its visuals. Call only when it changes.
+pub fn apply_palette(ctx: &egui::Context, palette: Palette) {
+    PALETTE.store(palette as u8, Ordering::Relaxed);
+    let light = palette != Palette::Dark;
     let t = Tokens::current();
     let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = t.panel_bg;
@@ -501,6 +595,9 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     v.widgets.hovered.weak_bg_fill = t.button_hi;
     v.widgets.noninteractive.fg_stroke.color = t.text;
     v.widgets.inactive.fg_stroke.color = t.text;
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.corner_radius = egui::CornerRadius::same(5);
+    }
     v.window_corner_radius = egui::CornerRadius::same(6);
     v.menu_corner_radius = egui::CornerRadius::same(4);
     // Keep receiving native OS appearance changes even when our palette is manual. On macOS,
