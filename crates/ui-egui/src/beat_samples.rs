@@ -1,9 +1,47 @@
 //! Folder-based sample library. Metadata is inferred from common pack filenames.
 use super::{Action, SoundApp};
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Largest file the browser decodes to preview (a sample, not a song).
+const MAX_PREVIEW_BYTES: u64 = 30 << 20;
+
+thread_local! {
+    /// The sound being previewed: (its path, the stream playing it). Dropping it stops it.
+    static PREVIEW: RefCell<Option<(PathBuf, soundcraft_playback::preview::Preview)>> = const { RefCell::new(None) };
+}
+
+/// Play `path` once on the output device, replacing any preview already playing; a second
+/// click on the same sound stops it.
+fn toggle_preview(path: &Path) -> Result<(), String> {
+    let same = PREVIEW.with(|p| p.borrow().as_ref().is_some_and(|(q, pr)| q == path && !pr.finished()));
+    PREVIEW.with(|p| *p.borrow_mut() = None);
+    if same {
+        return Ok(());
+    }
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_PREVIEW_BYTES {
+        return Err("too long to preview".into());
+    }
+    let text = path.to_str().ok_or("the file name is not Unicode")?.to_string();
+    let preview = soundcraft_playback::preview::Preview::play(&soundcraft_playback::devices::AudioConfig::default(), |rate| {
+        soundcraft_engine::io::decode_import(&text, rate).map(|d| d.channels().to_vec()).map_err(|e| e.to_string())
+    })?;
+    PREVIEW.with(|p| *p.borrow_mut() = Some((path.to_owned(), preview)));
+    Ok(())
+}
+
+/// Stop any preview (the browser closed).
+fn stop_preview() {
+    PREVIEW.with(|p| *p.borrow_mut() = None);
+}
+
+/// Whether `path` is the sound playing now.
+fn previewing(path: &Path) -> bool {
+    PREVIEW.with(|p| p.borrow().as_ref().is_some_and(|(q, pr)| q == path && !pr.finished()))
+}
 
 #[derive(Clone)]
 struct Sample {
@@ -130,8 +168,23 @@ impl Browser {
                 for sample in self.entries.iter() {
                     let tempo = sample.bpm.map(|v| format!("{v} BPM")).unwrap_or_default();
                     let label = format!("{}  ·  {}  {}  {}", sample.name, sample.kind, sample.key, tempo);
-                    if label.to_lowercase().contains(&query) && ui.button(label).on_hover_text("Add to channel rack").clicked() {
-                        actions.push(Action::SampleChannels(vec![sample.path.to_string_lossy().into_owned()]));
+                    if !label.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        let playing = previewing(&sample.path);
+                        let listen = ui.add(egui::Button::new(if playing { "Stop" } else { "Play" }).selected(playing));
+                        if listen.on_hover_text("Listen before adding").clicked()
+                            && let Err(e) = toggle_preview(&sample.path)
+                        {
+                            self.error = format!("Couldn't play {}: {e}", sample.name);
+                        }
+                        if ui.button(label).on_hover_text("Add to channel rack").clicked() {
+                            actions.push(Action::SampleChannels(vec![sample.path.to_string_lossy().into_owned()]));
+                        }
+                    });
+                    if previewing(&sample.path) {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     }
                 }
             });
@@ -140,6 +193,9 @@ impl Browser {
             }
         });
         self.open = open;
+        if !open {
+            stop_preview();
+        }
     }
 }
 

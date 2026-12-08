@@ -56,6 +56,7 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Right-click a step to set its gate length. On an 808 step, **Slide into this step** connects it to the previous note. In the 808 piano roll enable **Draw slide notes**, or Shift-right-click an existing note. Slide notes have a diagonal mark.
 - Right-click an 808, synth or drum channel name and choose **Sound presets** to change its tone.
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
+- (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
 ## Next milestones
 

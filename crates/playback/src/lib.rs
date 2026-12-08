@@ -30,6 +30,7 @@ pub fn loops(range: Range) -> bool {
 
 pub mod devices;
 pub mod midi;
+pub mod preview;
 pub mod record;
 
 pub use devices::AudioConfig;

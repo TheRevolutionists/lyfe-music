@@ -131,6 +131,11 @@ impl DecodedImport {
     pub fn frames(&self) -> usize {
         self.audio.frames()
     }
+
+    /// The decoded samples, one vector per channel, at the rate it was decoded for.
+    pub fn channels(&self) -> &[Vec<f32>] {
+        &self.audio.buffer.channels
+    }
 }
 
 /// Reads and decodes the audio file at `path` for a session at `rate`. Thread-safe and slow (the
