@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Lyfe Music
+GenericName=Digital Audio Workstation
+Comment=Record, edit and mix audio and MIDI
+Exec=soundcraft %F
+TryExec=soundcraft
+Icon=com.lyfesync.lyfe-music
+Terminal=false
+StartupNotify=true
+StartupWMClass=com.lyfesync.lyfe-music
+Categories=AudioVideo;Audio;Midi;Mixer;Sequencer;Recorder;
+MimeType=application/x-soundcraft-session;audio/x-wav;audio/wav;audio/vnd.wave;audio/x-aiff;audio/aiff;audio/flac;audio/x-flac;audio/mpeg;audio/midi;audio/x-midi;
+Keywords=daw;audio;mixer;recording;multitrack;midi;editor;music;
