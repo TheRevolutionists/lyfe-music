@@ -203,25 +203,58 @@ fn muted_channel_is_silent() {
 }
 
 #[test]
-fn piano_notes_play_and_stay_inside_the_pattern() {
+fn piano_notes_play_and_grow_the_pattern() {
     let mut b = Beat::default();
     let id = b.new_id();
     b.channels.push(Channel { id, name: "Keys".into(), sound: Sound::Synth { root: 48 }, track: None });
     let p = b.add_pattern(None);
+    assert_eq!(b.pattern(p).expect("p").bars(), 1);
     let i = b.add_note(p, id, PNote { start: 0, len: 960, key: 60, vel: 90, slide: false }).expect("added");
     assert_eq!(i, 0);
-    // A note past the end is refused; one that runs past it is cut at the end.
-    assert!(b.add_note(p, id, PNote { start: 5000, len: 10, key: 60, vel: 90, slide: false }).is_none());
-    b.add_note(p, id, PNote { start: 3600, len: 960, key: 64, vel: 90, slide: false });
+    // Drawing past the end makes the pattern longer, to the end of that note's bar.
+    b.add_note(p, id, PNote { start: BAR_TICKS * 5 + 240, len: 960, key: 64, vel: 90, slide: false }).expect("past the end");
     let pat = b.pattern(p).expect("p").clone();
+    assert_eq!(pat.bars(), 6);
+    assert_eq!(pat.steps, STEPS_PER_BAR, "the step sequencer keeps its own length");
     assert!(pat.plays(id));
     let notes = channel_notes(&pat, &b.channels[0], 0.0);
     assert_eq!(notes.len(), 2);
-    assert_eq!(notes[1].start + notes[1].length, i64::from(pat.ticks()));
+    assert_eq!(notes[1].start, i64::from(BAR_TICKS * 5 + 240));
+    assert_eq!(notes[1].length, 960);
+    // Nothing is placed beyond the furthest bar.
+    assert!(b.add_note(p, id, PNote { start: MAX_NOTE_TICKS, len: 10, key: 60, vel: 90, slide: false }).is_none());
     b.set_note(p, id, 0, PNote { start: 240, len: 480, key: 67, vel: 100, slide: false });
     assert_eq!(b.pattern(p).expect("p").notes[&id][0].key, 67);
+    // Moving the far note back shrinks the pattern again.
+    b.set_note(p, id, 1, PNote { start: BAR_TICKS + 240, len: 480, key: 64, vel: 100, slide: false });
+    assert_eq!(b.pattern(p).expect("p").bars(), 2);
     b.remove_note(p, id, 0);
     assert_eq!(b.pattern(p).expect("p").notes[&id].len(), 1);
+}
+
+#[test]
+fn keys_channels_get_their_instrument_model_and_play() {
+    let mut b = Beat::default();
+    let id = b.new_id();
+    b.channels.push(Channel { id, name: "Violin".into(), sound: Sound::Keys { model: 2 }, track: None });
+    let p = b.add_pattern(None);
+    b.current = p;
+    b.add_note(p, id, PNote { start: 0, len: 1920, key: 67, vel: 110, slide: false });
+    let mut s = session();
+    compile(&mut s, &mut b);
+    let t = TrackId(b.channels[0].track.expect("track"));
+    let insert = s.track(t).and_then(|t| t.instrument.as_ref()).expect("instrument");
+    assert_eq!(insert.plugin, "lyfe_keys");
+    assert_eq!(insert.params.get("model").copied(), Some(2.0));
+    // Switching the sound to the guitar updates the same insert.
+    b.channels[0].sound = Sound::Keys { model: 3 };
+    compile(&mut s, &mut b);
+    let insert = s.track(t).and_then(|t| t.instrument.as_ref()).expect("instrument");
+    assert_eq!(insert.params.get("model").copied(), Some(3.0));
+    store(&mut s, &b);
+    let out = soundcraft_mix::render_range(&s, bar_range(&s, 0, 1), 1024);
+    let peak = out.iter().flat_map(|c| c.iter()).fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak > 0.01, "the guitar should be audible, peak {peak}");
 }
 
 #[test]

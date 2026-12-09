@@ -218,3 +218,44 @@ fn the_piano_toggle_opens_the_piano_roll_of_a_pitched_channel() {
     press(&mut h, at, egui::PointerButton::Primary);
     assert!(view(&h).piano.is_none(), "a second click closes it");
 }
+
+#[test]
+fn the_piano_roll_docks_under_the_playlist_instead_of_covering_the_window() {
+    let mut h = harness();
+    let at = h.get_by_label("Piano").rect().center();
+    press(&mut h, at, egui::PointerButton::Primary);
+    h.run_steps(3);
+    assert!(view(&h).piano.is_some());
+    let roll = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).expect("piano roll drawn");
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0));
+    // Docked: inside the window, below the playlist, and nowhere near covering everything.
+    assert!(screen.contains_rect(roll), "{roll:?}");
+    assert!(roll.top() > playlist(&h).top() + 60.0, "{roll:?}");
+    assert!(roll.area() < screen.area() * 0.5, "{roll:?}");
+    // The rack stays on screen next to it.
+    assert!(!view(&h).hide_rack);
+}
+
+#[test]
+fn the_beat_window_has_pattern_daw_menus() {
+    let h = harness();
+    for menu in ["File", "Edit", "Add", "View", "Options", "Help"] {
+        assert!(h.query_by_label(menu).is_some(), "no {menu} menu");
+    }
+    assert!(h.query_by_label("AudioSuite").is_none(), "the Studio menus stay in the Studio window");
+}
+
+#[test]
+fn the_new_instruments_join_the_rack() {
+    let mut h = harness();
+    let before = beat(&h).channels.len();
+    for &(name, _, model, _) in KEYS_SOUNDS {
+        apply(h.state_mut(), vec![Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model })))]);
+    }
+    h.run_steps(2);
+    let b = beat(&h);
+    assert_eq!(b.channels.len(), before + KEYS_SOUNDS.len());
+    for name in ["Grand Piano", "Lofi Piano", "Violin", "Nylon Guitar"] {
+        assert!(b.channels.iter().any(|c| c.name == name && c.sound.pitched()), "{name}");
+    }
+}

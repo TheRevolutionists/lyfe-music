@@ -58,6 +58,13 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Piano roll, instruments and menus in 0.25
+
+- The piano roll docks under the playlist (drag its top edge to resize) instead of floating over the whole window.
+- No last bar: the grid always runs past the pattern's end, and drawing there makes the pattern longer (up to 999 bars). The step sequencer keeps its own length. Sticky keyboard and bar ruler, a playhead, and a pink line where the pattern ends.
+- Lyfe Keys, a built-in modelled instrument (no samples): Grand Piano, Lofi Piano, Violin and Nylon Guitar, in the browser, Add menu, + Add channel and the channel's Sound menu.
+- The Beat window has its own menu bar: File, Edit, Add, Patterns, View, Options, Help. The Studio window keeps the full studio menus.
+
 ## Lyfe look in 0.24
 
 - Lyfe Music always opens in the Beat window. Older settings move to the **Lyfe** palette once (`UiState::lyfe_look`, set in `apps/soundcraft/src/main.rs`).

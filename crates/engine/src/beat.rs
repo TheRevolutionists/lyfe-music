@@ -26,6 +26,10 @@ pub const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
 pub const STEPS_PER_BAR: u16 = 16;
 /// Most steps a pattern can have (eight bars of sixteenths).
 pub const MAX_STEPS: u16 = 128;
+/// Ticks in one 4/4 bar.
+pub const BAR_TICKS: u32 = STEP_TICKS as u32 * STEPS_PER_BAR as u32;
+/// Furthest a piano-roll note may reach (999 bars).
+pub const MAX_NOTE_TICKS: u32 = BAR_TICKS * 999;
 /// Most playlist lanes.
 pub const MAX_LANES: u16 = 128;
 /// The data format of [`Beat`]; raise it when a change needs a migration.
@@ -65,6 +69,10 @@ pub enum Sound {
         root: u8,
     },
     Bass808,
+    /// Lyfe Keys, an acoustic model: 0 grand piano, 1 lofi piano, 2 violin, 3 nylon guitar.
+    Keys {
+        model: u8,
+    },
 }
 
 impl Sound {
@@ -74,6 +82,7 @@ impl Sound {
             Sound::Sample => "sampler",
             Sound::Bass808 => "bass_808",
             Sound::Synth { .. } => "subtractive_synth",
+            Sound::Keys { .. } => "lyfe_keys",
         }
     }
 
@@ -84,6 +93,7 @@ impl Sound {
             Sound::Sample => 60,
             Sound::Bass808 => 36,
             Sound::Synth { root } => *root,
+            Sound::Keys { .. } => 60,
         };
         (i16::from(base) + i16::from(pitch)).clamp(0, 127) as u8
     }
@@ -161,7 +171,7 @@ pub struct Pattern {
 impl Pattern {
     /// Whole bars the pattern spans (a partial bar counts as one).
     pub fn bars(&self) -> u32 {
-        u32::from(self.steps).div_ceil(u32::from(STEPS_PER_BAR)).max(1)
+        self.length_ticks().div_ceil(BAR_TICKS).max(1)
     }
 
     pub fn step(&self, channel: u64, i: usize) -> Step {
@@ -185,6 +195,13 @@ impl Pattern {
     /// The pattern's length in ticks.
     pub fn ticks(&self) -> u32 {
         u32::from(self.steps) * STEP_TICKS as u32
+    }
+
+    /// The pattern's full length: its steps, or further, to the end of the bar where its last
+    /// piano-roll note ends. Drawing past the end makes the pattern longer, as in FL Studio.
+    pub fn length_ticks(&self) -> u32 {
+        let notes = self.notes.values().flatten().map(|n| n.start.saturating_add(n.len)).max().unwrap_or(0);
+        self.ticks().max(notes.div_ceil(BAR_TICKS) * BAR_TICKS)
     }
 
     /// Whether `channel` has anything to play in this pattern.
@@ -357,10 +374,10 @@ impl Beat {
         }
     }
 
-    /// Add a piano-roll note (clipped to the pattern); returns its index.
+    /// Add a piano-roll note (the pattern grows to hold it); returns its index.
     pub fn add_note(&mut self, pattern: u64, channel: u64, note: PNote) -> Option<usize> {
         let p = self.pattern_mut(pattern)?;
-        let end = p.ticks();
+        let end = MAX_NOTE_TICKS;
         if note.start >= end {
             return None;
         }
@@ -373,10 +390,10 @@ impl Beat {
         v.iter().position(|x| *x == n)
     }
 
-    /// Replace the note at `index` (moving or resizing it), clipped to the pattern.
+    /// Replace the note at `index` (moving or resizing it); the pattern grows to hold it.
     pub fn set_note(&mut self, pattern: u64, channel: u64, index: usize, note: PNote) {
         if let Some(p) = self.pattern_mut(pattern) {
-            let end = p.ticks();
+            let end = MAX_NOTE_TICKS;
             if let Some(v) = p.notes.get_mut(&channel)
                 && index < v.len()
             {
@@ -493,6 +510,13 @@ fn instrument(plugin: &str) -> Insert {
     i
 }
 
+/// Point a Lyfe Keys insert at the channel's instrument model.
+fn set_model(insert: Option<&mut Insert>, sound: &Sound) {
+    if let (Some(i), Sound::Keys { model }) = (insert, sound) {
+        i.params.insert("model".into(), f32::from(*model));
+    }
+}
+
 /// The track for channel `c`, made (or remade, if it was deleted) as needed.
 fn channel_track(s: &mut Session, c: &mut Channel, color: [u8; 3]) -> TrackId {
     if let Some(id) = c.track.map(TrackId)
@@ -503,12 +527,14 @@ fn channel_track(s: &mut Session, c: &mut Channel, color: [u8; 3]) -> TrackId {
             if t.instrument.as_ref().is_none_or(|i| i.plugin != c.sound.plugin()) {
                 t.instrument = Some(instrument(c.sound.plugin()));
             }
+            set_model(t.instrument.as_mut(), &c.sound);
         }
         return id;
     }
     let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&c.name));
     if let Some(t) = s.track_mut(id) {
         t.instrument = Some(instrument(c.sound.plugin()));
+        set_model(t.instrument.as_mut(), &c.sound);
         t.color = color;
     }
     c.track = Some(id.0);
@@ -517,7 +543,7 @@ fn channel_track(s: &mut Session, c: &mut Channel, color: [u8; 3]) -> TrackId {
 
 /// A channel's notes for one pass of `p`, in ticks from the pattern's start.
 fn channel_notes(p: &Pattern, c: &Channel, swing: f32) -> Vec<Note> {
-    let end = i64::from(p.ticks());
+    let end = i64::from(p.length_ticks());
     let mut out: Vec<Note> = p
         .notes
         .get(&c.id)

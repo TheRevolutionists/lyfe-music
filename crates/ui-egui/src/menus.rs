@@ -279,6 +279,11 @@ pub fn tree() -> Vec<MenuNode> {
 }
 
 pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
+    // The Beat window has menus of its own, in the shape pattern DAWs use.
+    if app.ui.window == MainWindow::Beat && !app.ui.mix_separate {
+        crate::beat_window::menu_bar(app, ui);
+        return;
+    }
     let t = crate::theme::Tokens::current();
     let menu_entries_enabled = !app.ui.show_preferences;
     let preferences_enabled = preferences_menu_enabled(app);

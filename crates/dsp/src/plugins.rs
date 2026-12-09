@@ -7,6 +7,7 @@ pub mod dynamics;
 pub mod eq;
 pub mod freq_shifter;
 pub mod harmonic;
+pub mod keys;
 pub mod modulation;
 pub mod pitch;
 pub mod reverb;
@@ -50,6 +51,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &synth::SYNTH_INFO,
     &drums::DRUM_INFO,
     &bass808::BASS808_INFO,
+    &keys::KEYS_INFO,
     &sampler::SAMPLER_INFO,
 ];
 
@@ -87,6 +89,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "subtractive_synth" => Box::new(synth::SubtractiveSynth::new()),
         "drum_synth" => Box::new(drums::DrumSynth::new()),
         "bass_808" => Box::new(bass808::Bass808::new()),
+        "lyfe_keys" => Box::new(keys::LyfeKeys::new()),
         "sampler" => Box::new(sampler::Sampler::new()),
         _ => return None,
     })
