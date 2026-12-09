@@ -81,7 +81,25 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     }
     let mut picked = None;
     ui.menu_button(crate::localization::text("Built-in"), |ui| {
-        for p in soundcraft_dsp::plugins().iter().filter(|p| p.is_instrument) {
+        // The recorded instruments by family, then the synthesizers and the Sampler.
+        let sampled = soundcraft_dsp::plugins::sampled::INFOS;
+        let mut families: Vec<&str> = Vec::new();
+        for f in soundcraft_dsp::plugins::sampled::GROUPS {
+            if !families.contains(f) {
+                families.push(f);
+            }
+        }
+        for family in families {
+            ui.menu_button(family, |ui| {
+                for p in sampled.iter().filter(|p| soundcraft_dsp::plugins::sampled::group(p.id) == Some(family)) {
+                    if ui.button(p.name).clicked() {
+                        picked = Some(p.id.to_string());
+                    }
+                }
+            });
+        }
+        ui.separator();
+        for p in soundcraft_dsp::plugins().iter().filter(|p| p.is_instrument && soundcraft_dsp::plugins::sampled::info(p.id).is_none()) {
             if ui.button(p.name).clicked() {
                 picked = Some(p.id.to_string());
             }

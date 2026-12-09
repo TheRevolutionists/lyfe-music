@@ -58,6 +58,17 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Real recorded instruments in 0.26
+
+- 32 multi-sampled instruments recorded from real players (CC0 VCSL and VSCO-2-CE): Grand,
+  Upright and Lofi Piano, Electric Piano, Harpsichord, Pipe Organ, Clavinet, solo and section
+  strings, pizzicato, harp, brass, woodwinds, sax, harmonica, mallets, bells, kalimba, dulcimer
+  and an acoustic drum kit with 23 pieces.
+- Each is its own plugin (`lyfe_inst_<name>`), so Studio's instrument picker lists them by family
+  and the Beat browser, Add menu and channel Sound menu show every one by name.
+- Velocity layers, round robins, sustain loops, the sustain pedal, one-shot ringing and hi-hat
+  choke; Tone, Release, Velocity and a Lofi control (tape wobble, hiss, saturation).
+
 ## Piano roll, instruments and menus in 0.25
 
 - The piano roll docks under the playlist (drag its top edge to resize) instead of floating over the whole window.

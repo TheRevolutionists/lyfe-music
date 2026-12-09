@@ -305,14 +305,13 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                 });
             }
             if !view.hide_rack {
-                let rack = egui::Panel::left("beat_rack")
-                    .resizable(true)
-                    .default_size(rack_width(&b))
-                    .size_range(320.0..=1400.0)
-                    .frame(outer())
-                    .show(ui, |ui| {
-                        card(ui, |ui| channel_rack(app, ui, &b, &mut view, &mut actions));
-                    });
+                let rack =
+                    egui::Panel::left("beat_rack").resizable(true).default_size(rack_width(&b)).size_range(320.0..=1400.0).frame(outer()).show(
+                        ui,
+                        |ui| {
+                            card(ui, |ui| channel_rack(app, ui, &b, &mut view, &mut actions));
+                        },
+                    );
                 claim_sample_drops(app, &ctx, rack.response.rect, &mut actions);
             }
             egui::Panel::left("beat_patterns").exact_size(184.0).frame(outer()).show(ui, |ui| {
@@ -356,183 +355,187 @@ pub(crate) fn menu_bar(app: &mut SoundApp, ui: &mut Ui) {
     let mut actions = Vec::new();
     let t = crate::theme::Tokens::current();
     let enabled = !app.ui.show_preferences;
-    egui::Panel::top("menu_bar").exact_size(24.0).frame(egui::Frame::NONE.fill(t.menu_bar).inner_margin(egui::Margin::symmetric(8, 2))).show(ui, |ui| {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.menu_button("File", |ui| {
-                    menu_path(app, ui, "File > New...", "New project…");
-                    menu_path(app, ui, "File > Open > Session...", "Open…");
-                    crate::recent::menu(app, ui);
-                    menu_path(app, ui, "File > Save Session", "Save");
-                    menu_path(app, ui, "File > Save Session As...", "Save as…");
-                    ui.separator();
-                    menu_path(app, ui, "File > Import > Audio...", "Import audio…");
-                    menu_path(app, ui, "File > Import > MIDI...", "Import MIDI…");
-                    ui.menu_button("Export", |ui| {
-                        if ui.add_enabled(beat.is_some(), egui::Button::new("Song as audio (WAV, MP3, …)")).clicked() {
-                            actions.push(Action::Export);
-                            ui.close();
+    egui::Panel::top("menu_bar").exact_size(24.0).frame(egui::Frame::NONE.fill(t.menu_bar).inner_margin(egui::Margin::symmetric(8, 2))).show(
+        ui,
+        |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.menu_button("File", |ui| {
+                        menu_path(app, ui, "File > New...", "New project…");
+                        menu_path(app, ui, "File > Open > Session...", "Open…");
+                        crate::recent::menu(app, ui);
+                        menu_path(app, ui, "File > Save Session", "Save");
+                        menu_path(app, ui, "File > Save Session As...", "Save as…");
+                        ui.separator();
+                        menu_path(app, ui, "File > Import > Audio...", "Import audio…");
+                        menu_path(app, ui, "File > Import > MIDI...", "Import MIDI…");
+                        ui.menu_button("Export", |ui| {
+                            if ui.add_enabled(beat.is_some(), egui::Button::new("Song as audio (WAV, MP3, …)")).clicked() {
+                                actions.push(Action::Export);
+                                ui.close();
+                            }
+                            menu_path(app, ui, "File > Export > MIDI...", "MIDI file…");
+                        });
+                        ui.separator();
+                        if ui.button("Quit").clicked() {
+                            let _ = crate::dialogs::run_or_ask(app, "app.quit", serde_json::json!({}));
                         }
-                        menu_path(app, ui, "File > Export > MIDI...", "MIDI file…");
                     });
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        let _ = crate::dialogs::run_or_ask(app, "app.quit", serde_json::json!({}));
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    for (id, fallback) in [("edit.undo", "Undo"), ("edit.redo", "Redo")] {
-                        let label = crate::menus::live_label(app, Some(id)).unwrap_or_else(|| fallback.to_string());
-                        let shortcut = crate::menus::shortcut_for(id).unwrap_or("");
-                        let btn = egui::Button::new(label).shortcut_text(crate::shortcuts::display_shortcut(shortcut, ui.ctx().os().is_mac()));
-                        let can = if id == "edit.undo" { app.engine.undo_label().is_some() } else { app.engine.redo_label().is_some() };
-                        if ui.add_enabled(can, btn).clicked() {
-                            crate::menus::invoke_menu(app, id, if id == "edit.undo" { "Edit > Undo" } else { "Edit > Redo" });
-                            ui.close();
-                        }
-                    }
-                });
-                if let Some(b) = &beat {
-                    ui.menu_button("Add", |ui| {
-                        ui.label(egui::RichText::new("Instruments").color(pal().dim));
-                        for &(name, _, model, tip) in KEYS_SOUNDS {
-                            if ui.button(name).on_hover_text(tip).clicked() {
-                                actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model }))));
+                    ui.menu_button("Edit", |ui| {
+                        for (id, fallback) in [("edit.undo", "Undo"), ("edit.redo", "Redo")] {
+                            let label = crate::menus::live_label(app, Some(id)).unwrap_or_else(|| fallback.to_string());
+                            let shortcut = crate::menus::shortcut_for(id).unwrap_or("");
+                            let btn = egui::Button::new(label).shortcut_text(crate::shortcuts::display_shortcut(shortcut, ui.ctx().os().is_mac()));
+                            let can = if id == "edit.undo" { app.engine.undo_label().is_some() } else { app.engine.redo_label().is_some() };
+                            if ui.add_enabled(can, btn).clicked() {
+                                crate::menus::invoke_menu(app, id, if id == "edit.undo" { "Edit > Undo" } else { "Edit > Redo" });
                                 ui.close();
                             }
                         }
-                        if ui.button("808 Bass").clicked() {
-                            actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
+                    });
+                    if let Some(b) = &beat {
+                        ui.menu_button("Add", |ui| {
+                            ui.label(egui::RichText::new("Instruments").color(pal().dim));
+                            if let Some((name, sound)) = instrument_menus(ui) {
+                                actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, sound))));
+                            }
+                            if ui.button("808 Bass").clicked() {
+                                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
+                                ui.close();
+                            }
+                            if ui.button("Synth").clicked() {
+                                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
+                                ui.close();
+                            }
+                            if ui.button("Sampler (your own sound)").clicked() {
+                                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Sample", Sound::Sample))));
+                                ui.close();
+                            }
+                            ui.menu_button("Drums", |ui| {
+                                for &(name, note) in DRUM_VOICES {
+                                    if ui.button(name).clicked() {
+                                        actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                        ui.menu_button("Patterns", |ui| {
+                            if ui.button("New pattern").clicked() {
+                                actions.push(Action::Edit(
+                                    "New Pattern",
+                                    Box::new(|b| {
+                                        let id = b.add_pattern(None);
+                                        b.current = id;
+                                    }),
+                                ));
+                                ui.close();
+                            }
+                            let from = b.current;
+                            if ui.button("Clone pattern").clicked() {
+                                actions.push(Action::Edit(
+                                    "Clone Pattern",
+                                    Box::new(move |b| {
+                                        let id = b.add_pattern(Some(from));
+                                        b.current = id;
+                                    }),
+                                ));
+                                ui.close();
+                            }
+                            ui.separator();
+                            for p in &b.patterns {
+                                let id = p.id;
+                                if ui.selectable_label(p.id == b.current, &p.name).clicked() {
+                                    actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.selectable_label(!b.song_mode, "Play the pattern (loop)").clicked() && b.song_mode {
+                                actions.push(Action::Edit("Pattern Mode", Box::new(|b| b.song_mode = false)));
+                            }
+                            if ui.selectable_label(b.song_mode, "Play the song (playlist)").clicked() && !b.song_mode {
+                                actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
+                            }
+                        });
+                    }
+                    ui.menu_button("View", |ui| {
+                        let mut shown = !view.hide_browser;
+                        if ui.checkbox(&mut shown, "Browser").changed() {
+                            view.hide_browser = !shown;
+                        }
+                        let mut shown = !view.hide_rack;
+                        if ui.checkbox(&mut shown, "Channel rack").changed() {
+                            view.hide_rack = !shown;
+                        }
+                        let mut shown = view.piano.is_some();
+                        if ui.checkbox(&mut shown, "Piano roll").changed() {
+                            view.piano = if shown {
+                                beat.as_ref().and_then(|b| {
+                                    view.selected
+                                        .and_then(|id| b.channel(id))
+                                        .filter(|c| c.sound.pitched())
+                                        .or_else(|| b.channels.iter().find(|c| c.sound.pitched()))
+                                        .map(|c| c.id)
+                                })
+                            } else {
+                                None
+                            };
+                        }
+                        let mut shown = !view.hide_mixer;
+                        if ui.checkbox(&mut shown, "Mixer").changed() {
+                            view.hide_mixer = !shown;
+                        }
+                        ui.separator();
+                        if ui.button("Studio: tracks, recording, audio editing").clicked() {
+                            actions.push(Action::Window(MainWindow::Edit));
                             ui.close();
                         }
-                        if ui.button("Synth").clicked() {
-                            actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
+                        if ui.button("Full mixer").clicked() {
+                            actions.push(Action::Window(MainWindow::Mix));
                             ui.close();
                         }
-                        if ui.button("Sampler (your own sound)").clicked() {
-                            actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Sample", Sound::Sample))));
-                            ui.close();
-                        }
-                        ui.menu_button("Drums", |ui| {
-                            for &(name, note) in DRUM_VOICES {
-                                if ui.button(name).clicked() {
-                                    actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
+                    });
+                    ui.menu_button("Options", |ui| {
+                        ui.menu_button("Theme", |ui| {
+                            let now = app.ui.theme;
+                            for mode in crate::theme::ThemeMode::ALL {
+                                if ui.selectable_label(now == mode, mode.label()).clicked() {
+                                    actions.push(Action::Theme(mode));
                                     ui.close();
                                 }
                             }
                         });
-                    });
-                    ui.menu_button("Patterns", |ui| {
-                        if ui.button("New pattern").clicked() {
-                            actions.push(Action::Edit(
-                                "New Pattern",
-                                Box::new(|b| {
-                                    let id = b.add_pattern(None);
-                                    b.current = id;
-                                }),
-                            ));
+                        menu_path(app, ui, "Setup > Playback Engine...", "Audio settings…");
+                        menu_path(app, ui, "Setup > MIDI > MIDI Input Devices...", "MIDI settings…");
+                        ui.separator();
+                        if ui.button("Preferences…").clicked() {
+                            let _ = app.run("setup.preferences", serde_json::json!({"value": true}));
                             ui.close();
                         }
-                        let from = b.current;
-                        if ui.button("Clone pattern").clicked() {
-                            actions.push(Action::Edit(
-                                "Clone Pattern",
-                                Box::new(move |b| {
-                                    let id = b.add_pattern(Some(from));
-                                    b.current = id;
-                                }),
-                            ));
+                    });
+                    ui.menu_button("Help", |ui| {
+                        if ui.button("About Lyfe Music").clicked() {
+                            app.ui.show_about = true;
                             ui.close();
                         }
-                        ui.separator();
-                        for p in &b.patterns {
-                            let id = p.id;
-                            if ui.selectable_label(p.id == b.current, &p.name).clicked() {
-                                actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
-                                ui.close();
-                            }
+                        if app.update_services_allowed() && ui.button("Check for updates…").clicked() {
+                            let _ = app.run("app.checkForUpdates", serde_json::json!({}));
+                            ui.close();
                         }
-                        ui.separator();
-                        if ui.selectable_label(!b.song_mode, "Play the pattern (loop)").clicked() && b.song_mode {
-                            actions.push(Action::Edit("Pattern Mode", Box::new(|b| b.song_mode = false)));
-                        }
-                        if ui.selectable_label(b.song_mode, "Play the song (playlist)").clicked() && !b.song_mode {
-                            actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
+                        if ui.button("Project info").clicked() {
+                            app.ui.show_session_info = true;
+                            ui.close();
                         }
                     });
-                }
-                ui.menu_button("View", |ui| {
-                    let mut shown = !view.hide_browser;
-                    if ui.checkbox(&mut shown, "Browser").changed() {
-                        view.hide_browser = !shown;
-                    }
-                    let mut shown = !view.hide_rack;
-                    if ui.checkbox(&mut shown, "Channel rack").changed() {
-                        view.hide_rack = !shown;
-                    }
-                    let mut shown = view.piano.is_some();
-                    if ui.checkbox(&mut shown, "Piano roll").changed() {
-                        view.piano = if shown {
-                            beat.as_ref().and_then(|b| {
-                                view.selected.and_then(|id| b.channel(id)).filter(|c| c.sound.pitched()).or_else(|| b.channels.iter().find(|c| c.sound.pitched())).map(|c| c.id)
-                            })
-                        } else {
-                            None
-                        };
-                    }
-                    let mut shown = !view.hide_mixer;
-                    if ui.checkbox(&mut shown, "Mixer").changed() {
-                        view.hide_mixer = !shown;
-                    }
-                    ui.separator();
-                    if ui.button("Studio: tracks, recording, audio editing").clicked() {
-                        actions.push(Action::Window(MainWindow::Edit));
-                        ui.close();
-                    }
-                    if ui.button("Full mixer").clicked() {
-                        actions.push(Action::Window(MainWindow::Mix));
-                        ui.close();
-                    }
                 });
-                ui.menu_button("Options", |ui| {
-                    ui.menu_button("Theme", |ui| {
-                        let now = app.ui.theme;
-                        for mode in crate::theme::ThemeMode::ALL {
-                            if ui.selectable_label(now == mode, mode.label()).clicked() {
-                                actions.push(Action::Theme(mode));
-                                ui.close();
-                            }
-                        }
-                    });
-                    menu_path(app, ui, "Setup > Playback Engine...", "Audio settings…");
-                    menu_path(app, ui, "Setup > MIDI > MIDI Input Devices...", "MIDI settings…");
-                    ui.separator();
-                    if ui.button("Preferences…").clicked() {
-                        let _ = app.run("setup.preferences", serde_json::json!({"value": true}));
-                        ui.close();
-                    }
-                });
-                ui.menu_button("Help", |ui| {
-                    if ui.button("About Lyfe Music").clicked() {
-                        app.ui.show_about = true;
-                        ui.close();
-                    }
-                    if app.update_services_allowed() && ui.button("Check for updates…").clicked() {
-                        let _ = app.run("app.checkForUpdates", serde_json::json!({}));
-                        ui.close();
-                    }
-                    if ui.button("Project info").clicked() {
-                        app.ui.show_session_info = true;
-                        ui.close();
-                    }
+                let title = format!("{}{}", app.engine.session().name, if app.engine.is_dirty() { " *" } else { "" });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(title).color(t.text_dim));
                 });
             });
-            let title = format!("{}{}", app.engine.session().name, if app.engine.is_dirty() { " *" } else { "" });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(title).color(t.text_dim));
-            });
-        });
-    });
+        },
+    );
     ctx.data_mut(|d| d.insert_temp(view_id(), view));
     apply(app, actions);
 }
@@ -802,12 +805,24 @@ fn logo(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(r, CornerRadius::same(9), p.accent);
-    painter.add(egui::Shape::convex_polygon(vec![r.right_top() + vec2(-9.0, 0.0), r.right_top(), r.right_bottom() + vec2(0.0, -9.0)], p.accent2, Stroke::NONE));
-    painter.rect_filled(Rect::from_min_size(r.right_top() + vec2(-9.0, 0.0), vec2(9.0, 9.0)), CornerRadius { ne: 9, ..CornerRadius::ZERO }, p.accent2);
+    painter.add(egui::Shape::convex_polygon(
+        vec![r.right_top() + vec2(-9.0, 0.0), r.right_top(), r.right_bottom() + vec2(0.0, -9.0)],
+        p.accent2,
+        Stroke::NONE,
+    ));
+    painter.rect_filled(
+        Rect::from_min_size(r.right_top() + vec2(-9.0, 0.0), vec2(9.0, 9.0)),
+        CornerRadius { ne: 9, ..CornerRadius::ZERO },
+        p.accent2,
+    );
     // Three bars of a beat.
     for (i, h) in [10.0f32, 16.0, 7.0].into_iter().enumerate() {
         let x = r.left() + 8.0 + i as f32 * 5.5;
-        painter.rect_filled(Rect::from_min_max(pos2(x, r.center().y + 7.0 - h), pos2(x + 3.5, r.center().y + 7.0)), CornerRadius::same(2), Color32::WHITE);
+        painter.rect_filled(
+            Rect::from_min_max(pos2(x, r.center().y + 7.0 - h), pos2(x + 3.5, r.center().y + 7.0)),
+            CornerRadius::same(2),
+            Color32::WHITE,
+        );
     }
     let _ = ui.interact(r, ui.scope_id().with("logo"), Sense::hover()).on_hover_text("Lyfe Music");
 }
@@ -825,7 +840,12 @@ fn top_bar(app: &SoundApp, ui: &mut Ui, b: Option<&Beat>, view: &mut View, actio
         logo(ui);
         ui.add_space(6.0);
         if let Some(b) = b {
-            match segmented(ui, &["Pattern", "Song"], usize::from(b.song_mode), &["Loop the pattern you're editing", "Play the playlist from the start"]) {
+            match segmented(
+                ui,
+                &["Pattern", "Song"],
+                usize::from(b.song_mode),
+                &["Loop the pattern you're editing", "Play the playlist from the start"],
+            ) {
                 Some(0) if b.song_mode => actions.push(Action::Edit("Pattern Mode", Box::new(|b| b.song_mode = false))),
                 Some(1) if !b.song_mode => actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true))),
                 _ => {}
@@ -849,19 +869,20 @@ fn top_bar(app: &SoundApp, ui: &mut Ui, b: Option<&Beat>, view: &mut View, actio
         counter(ui, &format!("{:>3}.{}", bb.bar, bb.beat), "BAR");
         // Tempo, in a counter of its own.
         let mut bpm = s.tempo.tempo_at_tick(0);
-        egui::Frame::NONE.fill(p.well).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, p.line)).inner_margin(egui::Margin::symmetric(8, 4)).show(
-            ui,
-            |ui| {
+        egui::Frame::NONE
+            .fill(p.well)
+            .corner_radius(CornerRadius::same(10))
+            .stroke(Stroke::new(1.0, p.line))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
                 ui.label(egui::RichText::new("BPM").color(p.dim).font(FontId::proportional(10.0)));
-                let r = ui.add(
-                    egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.25).fixed_decimals(1).custom_formatter(|v, _| format!("{v:.1}")),
-                );
+                let r = ui
+                    .add(egui::DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.25).fixed_decimals(1).custom_formatter(|v, _| format!("{v:.1}")));
                 if r.changed() {
                     actions.push(Action::Tempo(bpm));
                 }
                 r.on_hover_text("Tempo: drag or type");
-            },
-        );
+            });
         if let Some(b) = b {
             ui.label(egui::RichText::new("Swing").color(p.dim).small());
             if let Some(v) = knob(ui, b.swing, 0.0, 1.0, 0.0, "Swing", |v| format!("Swing {:.0}%", v * 100.0)) {
@@ -984,6 +1005,7 @@ fn pattern_picker(ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
 fn browser_row(ui: &mut Ui, name: &str, tag: &str, dot: Color32) -> egui::Response {
     let p = pal();
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if resp.hovered() {
         ui.painter().rect_filled(r, CornerRadius::same(6), p.card_hi);
     }
@@ -996,15 +1018,108 @@ fn browser_row(ui: &mut Ui, name: &str, tag: &str, dot: Color32) -> egui::Respon
     resp
 }
 
-/// The browser panel: instruments to add, the sample library and starter beats.
-/// The Lyfe Keys instruments: (channel name, browser tag, model, tooltip).
-const KEYS_SOUNDS: &[(&str, &str, u8, &str)] = &[
-    ("Grand Piano", "piano", 0, "A concert grand: bright, rich and long-ringing"),
-    ("Lofi Piano", "lofi", 1, "A warm, worn piano with tape wobble and hiss"),
-    ("Violin", "strings", 2, "A bowed violin with vibrato"),
-    ("Nylon Guitar", "guitar", 3, "A soft, plucked classical guitar"),
+/// The synthesized Lyfe Keys sounds still offered: (channel name, browser tag, model, tooltip).
+/// Its piano and violin models gave way to the recorded instruments; old projects keep them.
+const KEYS_SOUNDS: &[(&str, &str, u8, &str)] = &[("Nylon Guitar", "guitar", 3, "A soft, plucked classical guitar (synthesized)")];
+
+/// The recorded acoustic drum kit's plugin and its pieces: (channel name, General MIDI note).
+const KIT: &str = "lyfe_inst_drum_kit";
+const KIT_PIECES: &[(&str, u8)] = &[
+    ("Acoustic Kick", 36),
+    ("Acoustic Snare", 38),
+    ("Rimshot", 37),
+    ("Hand Clap", 39),
+    ("Closed Hat", 42),
+    ("Pedal Hat", 44),
+    ("Open Hat", 46),
+    ("Low Tom", 41),
+    ("Mid Tom", 45),
+    ("High Tom", 48),
+    ("Crash", 49),
+    ("Ride", 51),
+    ("Ride Bell", 53),
+    ("Tambourine", 54),
+    ("Cowbell", 56),
+    ("Bongo High", 60),
+    ("Bongo Low", 61),
+    ("Conga", 62),
+    ("Quinto", 63),
+    ("Tumba", 64),
+    ("Shaker", 70),
+    ("Claves", 75),
+    ("Woodblock", 76),
 ];
 
+/// The recorded instruments by family, in menu order: (family, [(name, plugin id)]).
+fn instrument_families() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let mut out: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = Vec::new();
+    let infos = soundcraft_dsp::plugins::sampled::INFOS;
+    for (info, &family) in infos.iter().zip(soundcraft_dsp::plugins::sampled::GROUPS) {
+        if info.id == KIT {
+            continue;
+        }
+        match out.iter_mut().find(|(f, _)| *f == family) {
+            Some((_, items)) => items.push((info.name, info.id)),
+            None => out.push((family, vec![(info.name, info.id)])),
+        }
+    }
+    out
+}
+
+/// Submenus of every recorded instrument, the acoustic drum kit and the synth guitar. Returns
+/// the channel name and sound picked.
+fn instrument_menus(ui: &mut Ui) -> Option<(&'static str, Sound)> {
+    let mut picked = None;
+    for (family, items) in instrument_families() {
+        ui.menu_button(family, |ui| {
+            for (name, id) in items {
+                if ui.button(name).clicked() {
+                    picked = Some((name, Sound::Instrument { id: id.to_string(), note: None }));
+                    ui.close();
+                }
+            }
+        });
+    }
+    ui.menu_button("Acoustic Drums", |ui| {
+        for &(name, note) in KIT_PIECES {
+            if ui.button(name).clicked() {
+                picked = Some((name, Sound::Instrument { id: KIT.to_string(), note: Some(note) }));
+                ui.close();
+            }
+        }
+    });
+    for &(name, _, model, tip) in KEYS_SOUNDS {
+        if ui.button(name).on_hover_text(tip).clicked() {
+            picked = Some((name, Sound::Keys { model }));
+            ui.close();
+        }
+    }
+    picked
+}
+
+/// A short tag for a channel's sound in the rack.
+fn sound_tag(sound: &Sound) -> &'static str {
+    match sound {
+        Sound::Drum { .. } => "",
+        Sound::Sample => "SMP",
+        Sound::Bass808 => "808",
+        Sound::Synth { .. } => "SYN",
+        Sound::Keys { model: 2 } => "VLN",
+        Sound::Keys { model: 3 } => "GTR",
+        Sound::Keys { .. } => "PNO",
+        Sound::Instrument { note: Some(_), .. } => "KIT",
+        Sound::Instrument { id, .. } => match soundcraft_dsp::plugins::sampled::group(id) {
+            Some("Keys") => "KEY",
+            Some("Strings") => "STR",
+            Some("Brass") => "BRS",
+            Some("Woodwinds") => "WND",
+            Some("Plucked") => "PLK",
+            _ => "MAL",
+        },
+    }
+}
+
+/// The browser panel: instruments to add, the sample library and starter beats.
 fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<Action>) {
     let p = pal();
     ui.horizontal(|ui| {
@@ -1018,38 +1133,67 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
     ui.label(egui::RichText::new("Click anything to add it to the channel rack").color(p.dim).small());
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("beat_browser_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        egui::CollapsingHeader::new(egui::RichText::new("Instruments").color(p.text).strong()).id_salt("browse_instruments").default_open(true).show(ui, |ui| {
-            for &(name, note) in DRUM_VOICES {
-                if browser_row(ui, name, "drum", p.accent).clicked() {
-                    actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
+        egui::CollapsingHeader::new(egui::RichText::new("Instruments").color(p.text).strong()).id_salt("browse_instruments").default_open(true).show(
+            ui,
+            |ui| {
+                for &(name, note) in DRUM_VOICES {
+                    if browser_row(ui, name, "drum", p.accent).clicked() {
+                        actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
+                    }
                 }
-            }
-            for &(name, tag, model, tip) in KEYS_SOUNDS {
-                if browser_row(ui, name, tag, p.accent2).on_hover_text(tip).clicked() {
-                    actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model }))));
+                for &(name, tag, model, tip) in KEYS_SOUNDS {
+                    if browser_row(ui, name, tag, p.accent2).on_hover_text(tip).clicked() {
+                        actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model }))));
+                    }
                 }
-            }
-            if browser_row(ui, "808 Bass", "808", p.accent2).on_hover_text("Deep sub bass with slides").clicked() {
-                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
-            }
-            if browser_row(ui, "Synth", "synth", p.accent2).on_hover_text("Keys, leads and pads").clicked() {
-                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
-            }
-            if browser_row(ui, "Sampler", "your sound", p.play).on_hover_text("An empty sampler: drop or load your own sound").clicked() {
-                actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Sample", Sound::Sample))));
-            }
-        });
-        egui::CollapsingHeader::new(egui::RichText::new("Samples").color(p.text).strong()).id_salt("browse_samples").default_open(true).show(ui, |ui| {
-            view.browser.show_inline(app, ui, actions);
-        });
-        egui::CollapsingHeader::new(egui::RichText::new("Starter beats").color(p.text).strong()).id_salt("browse_templates").default_open(false).show(ui, |ui| {
-            ui.label(egui::RichText::new("Replaces the beat (you can undo this)").color(p.dim).small());
-            for &(name, bpm, about) in beat::TEMPLATES {
-                if browser_row(ui, name, &format!("{bpm:.0} BPM"), p.accent).on_hover_text(about).clicked() {
-                    actions.push(Action::Template(name));
+                for (family, items) in instrument_families() {
+                    ui.label(egui::RichText::new(family).color(p.dim).small());
+                    for (name, id) in items {
+                        if browser_row(ui, name, "real", p.accent2).on_hover_text("A recorded instrument").clicked() {
+                            actions.push(Action::Edit(
+                                "Add Channel",
+                                Box::new(move |b| add_channel(b, name, Sound::Instrument { id: id.to_string(), note: None })),
+                            ));
+                        }
+                    }
                 }
-            }
-        });
+                ui.label(egui::RichText::new("Acoustic Drums").color(p.dim).small());
+                for &(name, note) in KIT_PIECES {
+                    if browser_row(ui, name, "kit", p.accent).on_hover_text("From a recorded drum kit").clicked() {
+                        actions.push(Action::Edit(
+                            "Add Channel",
+                            Box::new(move |b| add_channel(b, name, Sound::Instrument { id: KIT.to_string(), note: Some(note) })),
+                        ));
+                    }
+                }
+                if browser_row(ui, "808 Bass", "808", p.accent2).on_hover_text("Deep sub bass with slides").clicked() {
+                    actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
+                }
+                if browser_row(ui, "Synth", "synth", p.accent2).on_hover_text("Keys, leads and pads").clicked() {
+                    actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
+                }
+                if browser_row(ui, "Sampler", "your sound", p.play).on_hover_text("An empty sampler: drop or load your own sound").clicked() {
+                    actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Sample", Sound::Sample))));
+                }
+            },
+        );
+        egui::CollapsingHeader::new(egui::RichText::new("Samples").color(p.text).strong()).id_salt("browse_samples").default_open(true).show(
+            ui,
+            |ui| {
+                view.browser.show_inline(app, ui, actions);
+            },
+        );
+        egui::CollapsingHeader::new(egui::RichText::new("Starter beats").color(p.text).strong())
+            .id_salt("browse_templates")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Replaces the beat (you can undo this)").color(p.dim).small());
+                for &(name, bpm, about) in beat::TEMPLATES {
+                    if browser_row(ui, name, &format!("{bpm:.0} BPM"), p.accent).on_hover_text(about).clicked() {
+                        actions.push(Action::Template(name));
+                    }
+                }
+            });
     });
 }
 
@@ -1250,15 +1394,7 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
     let selected = view.selected == Some(id);
     ui.painter().rect_filled(r, CornerRadius::same(6), if selected { pal().card_hi } else { pal().card });
     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, color);
-    let tag = match c.sound {
-        Sound::Drum { .. } => "",
-        Sound::Sample => "SMP",
-        Sound::Bass808 => "808",
-        Sound::Synth { .. } => "SYN",
-        Sound::Keys { model: 2 } => "VLN",
-        Sound::Keys { model: 3 } => "GTR",
-        Sound::Keys { .. } => "PNO",
-    };
+    let tag = sound_tag(&c.sound);
     ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &c.name, FontId::proportional(13.0), pal().text);
     if !tag.is_empty() {
         ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, tag, FontId::proportional(9.0), pal().dim);
@@ -1287,11 +1423,8 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
                 }
             }
             ui.separator();
-            for &(name, _, model, _) in KEYS_SOUNDS {
-                if ui.button(name).clicked() {
-                    actions.push(Action::Edit("Channel Sound", Box::new(move |b| set_sound(b, id, Sound::Keys { model }))));
-                    ui.close();
-                }
+            if let Some((_, sound)) = instrument_menus(ui) {
+                actions.push(Action::Edit("Channel Sound", Box::new(move |b| set_sound(b, id, sound))));
             }
             ui.separator();
             if ui.button("808 Bass").clicked() {
@@ -1317,6 +1450,13 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
                         ("Round sub", &[("punch", 12.0), ("drive", 8.0), ("decay", 2200.0)]),
                         ("Clipped bass", &[("punch", 85.0), ("drive", 82.0), ("decay", 900.0)]),
                         ("Long slide", &[("glide", 260.0), ("decay", 3500.0)]),
+                    ],
+                    Sound::Instrument { .. } => &[
+                        ("Bright", &[("tone", 100.0), ("lofi", 0.0)]),
+                        ("Warm", &[("tone", 45.0)]),
+                        ("Short notes", &[("release", 35.0)]),
+                        ("Long tails", &[("release", 260.0)]),
+                        ("Lofi", &[("lofi", 70.0), ("tone", 80.0)]),
                     ],
                     Sound::Keys { .. } => &[
                         ("Bright", &[("tone", 85.0), ("release", 300.0)]),
@@ -1519,11 +1659,8 @@ fn add_channel_button(ui: &mut Ui, actions: &mut Vec<Action>) {
         }
         ui.separator();
         ui.label(egui::RichText::new("Instruments").color(pal().dim));
-        for &(name, _, model, _) in KEYS_SOUNDS {
-            if ui.button(name).clicked() {
-                actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model }))));
-                ui.close();
-            }
+        if let Some((name, sound)) = instrument_menus(ui) {
+            actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, sound))));
         }
         if ui.button("808 Bass").clicked() {
             actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
@@ -1620,7 +1757,13 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 crate::theme::rgb(p.color),
             );
             ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &p.name, FontId::proportional(13.0), pal().text);
-            ui.painter().text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{}b", p.bars()), FontId::proportional(10.0), pal().dim);
+            ui.painter().text(
+                pos2(r.right() - 6.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{}b", p.bars()),
+                FontId::proportional(10.0),
+                pal().dim,
+            );
             let resp = resp.on_hover_text("Click to edit · Double-click to rename · Right-click for more");
             if resp.clicked() && !on {
                 actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
@@ -1679,7 +1822,9 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
 fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         heading(ui, "Playlist");
-        ui.label(egui::RichText::new("Click: place the current pattern · Drag: move · Right-click: remove · Ctrl+wheel: zoom").color(pal().dim).small());
+        ui.label(
+            egui::RichText::new("Click: place the current pattern · Drag: move · Right-click: remove · Ctrl+wheel: zoom").color(pal().dim).small(),
+        );
     });
     let lanes = b.lanes(12) + 2;
     let bars = (b.song_bars() + 16).max(32);
@@ -1702,7 +1847,13 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             painter.rect_filled(r, 0.0, if l % 2 == 0 { pal().bg } else { pal().lane_alt });
             let head = Rect::from_min_size(r.min, vec2(LANE_HEAD_W, LANE_H));
             painter.rect_filled(head.shrink(2.0), CornerRadius::same(8), pal().card);
-            painter.text(pos2(head.left() + 10.0, head.center().y), Align2::LEFT_CENTER, format!("Track {}", l + 1), FontId::proportional(12.0), pal().dim);
+            painter.text(
+                pos2(head.left() + 10.0, head.center().y),
+                Align2::LEFT_CENTER,
+                format!("Track {}", l + 1),
+                FontId::proportional(12.0),
+                pal().dim,
+            );
         }
         // Bar grid and ruler.
         painter.rect_filled(Rect::from_min_size(rect.min, vec2(width, RULER_H)), 0.0, pal().panel);
@@ -1891,7 +2042,15 @@ fn mixer_strip(app: &SoundApp, ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>)
             }
             if let Some(master) = app.engine.session().tracks.iter().find(|t| t.kind == soundcraft_model::TrackKind::Master) {
                 ui.add_space(10.0);
-                strip(app, ui, master.id, "Master", pal().accent2, Fader::of(&master.mixer.pan, master.mixer.volume_db, master.mixer.mute, master.mixer.solo), actions);
+                strip(
+                    app,
+                    ui,
+                    master.id,
+                    "Master",
+                    pal().accent2,
+                    Fader::of(&master.mixer.pan, master.mixer.volume_db, master.mixer.mute, master.mixer.solo),
+                    actions,
+                );
             }
         });
     });
@@ -2341,9 +2500,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
         let mut note_rects: Vec<Rect> = Vec::with_capacity(notes.len());
         for (i, n) in notes.iter().enumerate() {
             let shown = match (view.note_drag, pointer) {
-                (Some((di, resize, grab_t, grab_k)), Some(pos)) if di == i => {
-                    dragged_note(*n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k)
-                }
+                (Some((di, resize, grab_t, grab_k)), Some(pos)) if di == i => dragged_note(*n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k),
                 _ => *n,
             };
             let r = Rect::from_min_size(pos2(x_of(i64::from(shown.start)), y_of(shown.key)), vec2(shown.len as f32 * tick_px, KEY_H))

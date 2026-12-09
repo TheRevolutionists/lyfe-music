@@ -19,6 +19,18 @@ The demo session's audio (drums, bass, pad) and its MIDI parts are synthesised i
 `crates/engine/src/demo.rs` by the SoundCraft contributors (MIT OR Apache-2.0). No sample files
 are bundled.
 
+The recorded instruments shipped with Lyfe Music (`sounds/`, generated into `assets/sounds/` by
+`tools/build_sounds.py` and not committed) are trimmed, looped and Ogg-encoded from two public
+domain (CC0 1.0) sample libraries by Sam Gossner and contributors:
+
+- Versilian Community Sample Library (VCSL), https://github.com/sgossner/VCSL — pianos,
+  harpsichord, organ, clavinet, harp, harmonica, recorder, mallets, bells, kalimba, dulcimer and
+  the acoustic drum kit.
+- Versilian Studios Chamber Orchestra 2 Community Edition (VSCO-2-CE),
+  https://github.com/sgossner/VSCO-2-CE — strings, brass and woodwinds.
+
+`sounds/LICENSE.txt` repeats this in the installed app.
+
 ## Fonts
 
 SoundCraft ships one font file, for the web build only. Everything else is the default fonts

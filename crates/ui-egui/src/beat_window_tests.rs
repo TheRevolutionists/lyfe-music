@@ -6,14 +6,18 @@ use egui_kittest::kittest::Queryable;
 fn harness() -> Harness<'static, SoundApp> {
     let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
     app.ui.window = MainWindow::Beat;
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).with_context_setup(crate::framework::install_headless).build_ui_state(
-        |ui, app: &mut SoundApp| {
-            let ctx = ui.ctx().clone();
-            app.logic(&ctx);
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(crate::framework::install_headless)
+        .build_ui_state(
+            |ui, app: &mut SoundApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(4);
     h
 }
@@ -130,14 +134,18 @@ fn a_template_replaces_the_beat_and_sets_the_tempo() {
 fn harness_sized(width: f32) -> Harness<'static, SoundApp> {
     let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
     app.ui.window = MainWindow::Beat;
-    let mut h = Harness::builder().with_size(vec2(width, 1000.0)).with_step_dt(1.0 / 60.0).with_context_setup(crate::framework::install_headless).build_ui_state(
-        |ui, app: &mut SoundApp| {
-            let ctx = ui.ctx().clone();
-            app.logic(&ctx);
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(width, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(crate::framework::install_headless)
+        .build_ui_state(
+            |ui, app: &mut SoundApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(4);
     h
 }
@@ -249,13 +257,34 @@ fn the_beat_window_has_pattern_daw_menus() {
 fn the_new_instruments_join_the_rack() {
     let mut h = harness();
     let before = beat(&h).channels.len();
-    for &(name, _, model, _) in KEYS_SOUNDS {
-        apply(h.state_mut(), vec![Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model })))]);
+    let families = instrument_families();
+    let recorded: Vec<(&str, &str)> = families.iter().flat_map(|(_, items)| items.iter().copied()).collect();
+    assert!(recorded.len() >= 30, "every recorded instrument is offered, not only a few");
+    for &(name, id) in &recorded {
+        apply(
+            h.state_mut(),
+            vec![Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Instrument { id: id.to_string(), note: None })))],
+        );
     }
+    apply(
+        h.state_mut(),
+        vec![Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Acoustic Snare", Sound::Instrument { id: KIT.to_string(), note: Some(38) })))],
+    );
     h.run_steps(2);
     let b = beat(&h);
-    assert_eq!(b.channels.len(), before + KEYS_SOUNDS.len());
-    for name in ["Grand Piano", "Lofi Piano", "Violin", "Nylon Guitar"] {
-        assert!(b.channels.iter().any(|c| c.name == name && c.sound.pitched()), "{name}");
+    assert_eq!(b.channels.len(), before + recorded.len() + 1);
+    for name in ["Grand Piano", "Lofi Piano", "Violin", "Cello Section", "Trumpet", "Tenor Sax", "Marimba"] {
+        let c = b.channels.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}"));
+        assert!(c.sound.pitched() && c.sound.plugin().starts_with("lyfe_inst_"), "{name} plays its recorded instrument");
+    }
+    let snare = b.channels.iter().find(|c| c.name == "Acoustic Snare").unwrap();
+    assert!(!snare.sound.pitched() && snare.sound.note(5) == 38, "a drum-kit piece always plays its own note");
+}
+
+#[test]
+fn the_browser_lists_the_recorded_instruments_by_name() {
+    let h = harness_sized(1920.0);
+    for name in ["Grand Piano", "Lofi Piano", "Upright Piano", "Violin Section", "French Horn", "Flute", "Vibraphone", "Acoustic Kick"] {
+        assert!(h.query_by_label(name).is_some(), "{name} is in the browser");
     }
 }

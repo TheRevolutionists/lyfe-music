@@ -14,6 +14,7 @@
 //! Audio is planar `f32`: `io[channel][frame]`.
 
 pub mod biquad;
+pub mod library;
 pub mod meter;
 pub mod offline;
 mod osc;
@@ -351,7 +352,8 @@ impl SampleSource for SampleBuffer {
 
 /// The plugin registry.
 pub fn plugins() -> &'static [&'static PluginInfo] {
-    plugins::REGISTRY
+    static ALL: std::sync::OnceLock<Vec<&'static PluginInfo>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| plugins::REGISTRY.iter().copied().chain(plugins::sampled::INFOS.iter()).collect())
 }
 
 /// Creates a plugin by id, prepared for 48 kHz stereo with 1024-frame blocks.
@@ -364,7 +366,7 @@ pub fn create(id: &str) -> Option<Box<dyn Plugin>> {
 
 /// Looks up a plugin description by id.
 pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
-    plugins::REGISTRY.iter().copied().find(|i| i.id == id)
+    plugins().iter().copied().find(|i| i.id == id)
 }
 
 /// Whether a plugin makes sound instead of processing its input (it ignores the input).

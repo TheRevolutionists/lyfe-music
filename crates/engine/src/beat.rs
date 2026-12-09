@@ -73,6 +73,13 @@ pub enum Sound {
     Keys {
         model: u8,
     },
+    /// A recorded instrument (`lyfe_inst_<name>`). With `note`, one fixed key of it, like one
+    /// piece of the acoustic drum kit; without, played from middle C like any pitched sound.
+    Instrument {
+        id: String,
+        #[serde(default)]
+        note: Option<u8>,
+    },
 }
 
 impl Sound {
@@ -83,6 +90,7 @@ impl Sound {
             Sound::Bass808 => "bass_808",
             Sound::Synth { .. } => "subtractive_synth",
             Sound::Keys { .. } => "lyfe_keys",
+            Sound::Instrument { id, .. } => soundcraft_dsp::plugin_info(id).map_or("sampler", |i| i.id),
         }
     }
 
@@ -94,13 +102,15 @@ impl Sound {
             Sound::Bass808 => 36,
             Sound::Synth { root } => *root,
             Sound::Keys { .. } => 60,
+            Sound::Instrument { note: Some(n), .. } => return *n,
+            Sound::Instrument { .. } => 60,
         };
         (i16::from(base) + i16::from(pitch)).clamp(0, 127) as u8
     }
 
     /// Whether steps change pitch (Drum Synth voices are fixed by their note).
     pub fn pitched(&self) -> bool {
-        !matches!(self, Sound::Drum { .. })
+        !matches!(self, Sound::Drum { .. } | Sound::Instrument { note: Some(_), .. })
     }
 }
 

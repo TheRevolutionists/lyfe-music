@@ -11,6 +11,7 @@ pub mod keys;
 pub mod modulation;
 pub mod pitch;
 pub mod reverb;
+pub mod sampled;
 pub mod sampler;
 pub mod strip;
 pub mod synth;
@@ -91,6 +92,6 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "bass_808" => Box::new(bass808::Bass808::new()),
         "lyfe_keys" => Box::new(keys::LyfeKeys::new()),
         "sampler" => Box::new(sampler::Sampler::new()),
-        _ => return None,
+        _ => Box::new(sampled::Sampled::new(sampled::info(id)?)),
     })
 }
