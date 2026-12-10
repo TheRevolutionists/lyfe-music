@@ -58,6 +58,12 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Drag from the browser, in 0.29
+
+- Drag any sound or sample from the browser onto the playlist: it gets a channel and a pattern of its own, placed where you let go. Instruments open their piano roll; one-shots play once at the start.
+- Drag onto the channel rack to just add a channel. Clicking a sample plays it; clicking a built-in sound still adds it to the rack.
+- Clicking a clip or pattern no longer pops up the channel rack: only the Rack button (or F6) does. Double-clicking a clip still opens the piano roll.
+
 ## A piano roll you can see, in 0.28
 
 - Bigger notes by default (20 pt rows, 40 pt steps) with Zoom and Rows buttons and Ctrl+wheel zoom.

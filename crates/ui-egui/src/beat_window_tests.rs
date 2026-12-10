@@ -83,7 +83,7 @@ fn right_clicking_a_clip_removes_it() {
 }
 
 #[test]
-fn the_channel_rack_opens_over_the_playlist_and_clicking_a_clip_reopens_it() {
+fn clicking_a_clip_selects_it_without_popping_up_the_rack() {
     let mut h = harness();
     assert!(!view(&h).hide_rack, "the channel rack is open at start");
     assert!(view(&h).piano.is_none() && !view(&h).show_mixer);
@@ -91,8 +91,44 @@ fn the_channel_rack_opens_over_the_playlist_and_clicking_a_clip_reopens_it() {
     let r = playlist(&h);
     // The starter beat has a clip at bar 1 on Track 1.
     press(&mut h, r.min + vec2(LANE_HEAD_W + 0.5 * 96.0, RULER_H + 0.5 * LANE_H), egui::PointerButton::Primary);
-    assert!(!view(&h).hide_rack, "clicking a clip opens its pattern in the channel rack");
+    assert!(view(&h).hide_rack, "only the Rack button (or F6) opens the channel rack");
     assert_eq!(beat(&h).placements.len(), 2, "clicking a clip doesn't place another one");
+}
+
+#[test]
+fn dropping_a_sound_on_the_playlist_gives_it_a_pattern_there() {
+    let mut h = harness();
+    close_rack(&mut h);
+    let channels = beat(&h).channels.len();
+    let patterns = beat(&h).patterns.len();
+    apply(h.state_mut(), vec![Action::DropOnPlaylist(BrowserItem::Sound("Clap".into(), Sound::Drum { note: 39 }), 2, 3)]);
+    h.run_steps(2);
+    let b = beat(&h);
+    assert_eq!(b.channels.len(), channels + 1);
+    assert_eq!(b.patterns.len(), patterns + 1);
+    let p = b.pattern(b.current).unwrap();
+    assert!(p.name.starts_with("Clap"), "the pattern is named after the sound");
+    let cid = b.channels.last().unwrap().id;
+    assert!(p.step(cid, 0).on, "a one-shot plays once at the pattern's start");
+    assert!(b.placements.iter().any(|pl| pl.pattern == p.id && pl.lane == 2 && pl.bar == 3), "placed where it was dropped");
+    assert!(view(&h).piano.is_none(), "a drum doesn't open the piano roll");
+    // An instrument opens its piano roll, ready for notes.
+    apply(h.state_mut(), vec![Action::DropOnPlaylist(BrowserItem::Sound("Synth".into(), Sound::Synth { root: 48 }), 3, 0)]);
+    h.run_steps(2);
+    let cid = beat(&h).channels.last().unwrap().id;
+    assert_eq!(view(&h).piano, Some(cid));
+    assert!(h.state().engine.can_undo());
+}
+
+#[test]
+fn dragging_from_the_browser_onto_the_playlist_places_it() {
+    let mut h = harness_sized(1900.0);
+    close_rack(&mut h);
+    let row = h.get_by_label("Clap").rect();
+    let target = playlist(&h).min + vec2(LANE_HEAD_W + 4.5 * 96.0, RULER_H + 3.5 * LANE_H);
+    drag(&mut h, row.center(), target, egui::Modifiers::NONE);
+    let b = beat(&h);
+    assert!(b.placements.iter().any(|pl| pl.lane == 3 && pl.bar == 4), "a clip landed at bar 5, track 4");
 }
 
 #[test]

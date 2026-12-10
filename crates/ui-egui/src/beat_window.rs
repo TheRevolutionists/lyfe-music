@@ -274,6 +274,9 @@ enum Action {
     Template(&'static str),
     /// New Sampler channels from dropped audio files (absolute paths).
     SampleChannels(Vec<String>),
+    /// Something dragged from the browser and dropped on the playlist at (lane, bar): it gets a
+    /// channel and a new pattern of its own, placed there.
+    DropOnPlaylist(BrowserItem, u16, u32),
     /// Render the song to an audio file (opens the Bounce dialog over the whole song).
     Export,
     /// Switch the palette (Lyfe, Light, Dark, System).
@@ -300,6 +303,48 @@ fn view_id() -> egui::Id {
 thread_local! {
     /// An F-key pressed for a panel (F5 playlist, F6 rack, F7 piano roll, F8 browser, F9 mixer).
     static PANEL_KEY: std::cell::Cell<Option<egui::Key>> = const { std::cell::Cell::new(None) };
+    /// A channel whose piano roll should open next frame (an instrument just dropped on the playlist).
+    static OPEN_PIANO: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Something being dragged out of the browser.
+#[derive(Clone, Debug)]
+enum BrowserItem {
+    /// A built-in sound: (channel name, sound).
+    Sound(String, Sound),
+    /// An audio file from the sample library (absolute path).
+    File(String),
+}
+
+impl BrowserItem {
+    fn name(&self) -> String {
+        match self {
+            BrowserItem::Sound(name, _) => name.clone(),
+            BrowserItem::File(path) => std::path::Path::new(path).file_stem().and_then(|x| x.to_str()).unwrap_or("Sample").to_string(),
+        }
+    }
+}
+
+/// Lets a browser row be dragged out: into the playlist (a new pattern with it) or the rack.
+fn drag_out(resp: &egui::Response, item: impl FnOnce() -> BrowserItem) {
+    if resp.drag_started() {
+        egui::DragAndDrop::set_payload(&resp.ctx, item());
+    }
+    if resp.hovered() && !resp.dragged() {
+        resp.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+}
+
+/// While something from the browser is being dragged: its name follows the pointer.
+fn drag_ghost(ctx: &egui::Context) {
+    let Some(item) = egui::DragAndDrop::payload::<BrowserItem>(ctx) else { return };
+    let Some(pos) = ctx.pointer_latest_pos() else { return };
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("beat_drag_ghost")));
+    let galley = painter.layout_no_wrap(item.name(), FontId::proportional(13.0), pal().on_accent);
+    let r = Rect::from_min_size(pos + vec2(14.0, 8.0), galley.size() + vec2(20.0, 10.0));
+    painter.rect_filled(r, CornerRadius::same(6), pal().accent.gamma_multiply(0.92));
+    painter.galley(r.min + vec2(10.0, 5.0), galley, pal().on_accent);
 }
 
 /// Called by the shortcut handler for F5–F9 while this window is showing.
@@ -353,6 +398,11 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
             });
         }
         Some(b) => {
+            if let Some(cid) = OPEN_PIANO.with(std::cell::Cell::take)
+                && b.channel(cid).is_some_and(|c| c.sound.pitched())
+            {
+                view.piano = Some(cid);
+            }
             if let Some(key) = PANEL_KEY.with(std::cell::Cell::take) {
                 match key {
                     egui::Key::F5 => {
@@ -385,6 +435,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                 .response
                 .rect;
             panel_windows(app, &ctx, area, &b, &mut view, &mut actions);
+            drag_ghost(&ctx);
         }
     }
     // A gesture ends when no button is held.
@@ -426,6 +477,7 @@ fn panel_windows(app: &mut SoundApp, ctx: &egui::Context, area: Rect, b: &Beat, 
             .show(ctx, |ui| channel_rack(app, ui, b, view, actions));
         if let Some(w) = shown {
             claim_sample_drops(app, ctx, w.response.rect, actions);
+            rack_drop(ctx, &w.response, actions);
         }
         if !open {
             view.hide_rack = true;
@@ -765,6 +817,34 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                 app.engine.push_undo("Select Song for Export", before);
                 let _ = app.dialogs.open_for_command(&app.engine, "file.bounce_mix");
             }
+            Action::DropOnPlaylist(item, lane, bar) => {
+                let before = app.engine.session_arc();
+                let mut cid = 0;
+                let path = match item {
+                    BrowserItem::Sound(name, sound) => {
+                        beat::edit(app.engine.session_mut(), |b| {
+                            cid = new_channel(b, &name, sound);
+                            pattern_for_drop(b, cid, lane, bar);
+                        });
+                        None
+                    }
+                    BrowserItem::File(path) => {
+                        let name = BrowserItem::File(path.clone()).name();
+                        beat::edit(app.engine.session_mut(), |b| {
+                            cid = new_channel(b, &name, Sound::Sample);
+                            pattern_for_drop(b, cid, lane, bar);
+                        });
+                        Some(path)
+                    }
+                };
+                app.engine.push_undo("Add to Playlist", before);
+                if let Some(path) = path
+                    && let Some(t) = beat::load(app.engine.session()).and_then(|b| b.channel(cid).and_then(|c| c.track))
+                {
+                    let _ = app.run("mix.sampler_load", json!({"track": t, "path": path}));
+                }
+                OPEN_PIANO.with(|o| o.set(Some(cid)));
+            }
             Action::SampleChannels(paths) => {
                 for path in paths {
                     let name = std::path::Path::new(&path).file_stem().and_then(|x| x.to_str()).unwrap_or("Sample").to_string();
@@ -1091,7 +1171,7 @@ fn pattern_picker(ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
 /// One clickable row in the browser: a colour dot, the name and a dim tag on the right.
 fn browser_row(ui: &mut Ui, name: &str, tag: &str, dot: Color32) -> egui::Response {
     let p = pal();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if resp.hovered() {
         ui.painter().rect_filled(r, CornerRadius::same(6), p.card_hi);
@@ -1217,26 +1297,32 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
             }
         });
     });
-    ui.label(egui::RichText::new("Click anything to add it to the channel rack").color(p.dim).small());
+    ui.label(egui::RichText::new("Drag a sound into the playlist to start a pattern with it, or into the channel rack. Click adds it to the rack; click a sample to hear it.").color(p.dim).small());
     ui.add_space(4.0);
-    egui::ScrollArea::vertical().id_salt("beat_browser_scroll").auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("beat_browser_scroll").auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
         egui::CollapsingHeader::new(egui::RichText::new("Instruments").color(p.text).strong()).id_salt("browse_instruments").default_open(true).show(
             ui,
             |ui| {
                 for &(name, note) in DRUM_VOICES {
-                    if browser_row(ui, name, "drum", p.accent).clicked() {
+                    let row = browser_row(ui, name, "drum", p.accent);
+                    drag_out(&row, || BrowserItem::Sound(name.to_string(), Sound::Drum { note }));
+                    if row.clicked() {
                         actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
                     }
                 }
                 for &(name, tag, model, tip) in KEYS_SOUNDS {
-                    if browser_row(ui, name, tag, p.accent2).on_hover_text(tip).clicked() {
+                    let row = browser_row(ui, name, tag, p.accent2).on_hover_text(tip);
+                    drag_out(&row, || BrowserItem::Sound(name.to_string(), Sound::Keys { model }));
+                    if row.clicked() {
                         actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model }))));
                     }
                 }
                 for (family, items) in instrument_families() {
                     ui.label(egui::RichText::new(family).color(p.dim).small());
                     for (name, id) in items {
-                        if browser_row(ui, name, "real", p.accent2).on_hover_text("A recorded instrument").clicked() {
+                        let row = browser_row(ui, name, "real", p.accent2).on_hover_text("A recorded instrument");
+                        drag_out(&row, || BrowserItem::Sound(name.to_string(), Sound::Instrument { id: id.to_string(), note: None }));
+                        if row.clicked() {
                             actions.push(Action::Edit(
                                 "Add Channel",
                                 Box::new(move |b| add_channel(b, name, Sound::Instrument { id: id.to_string(), note: None })),
@@ -1246,17 +1332,23 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
                 }
                 ui.label(egui::RichText::new("Acoustic Drums").color(p.dim).small());
                 for &(name, note) in KIT_PIECES {
-                    if browser_row(ui, name, "kit", p.accent).on_hover_text("From a recorded drum kit").clicked() {
+                    let row = browser_row(ui, name, "kit", p.accent).on_hover_text("From a recorded drum kit");
+                    drag_out(&row, || BrowserItem::Sound(name.to_string(), Sound::Instrument { id: KIT.to_string(), note: Some(note) }));
+                    if row.clicked() {
                         actions.push(Action::Edit(
                             "Add Channel",
                             Box::new(move |b| add_channel(b, name, Sound::Instrument { id: KIT.to_string(), note: Some(note) })),
                         ));
                     }
                 }
-                if browser_row(ui, "808 Bass", "808", p.accent2).on_hover_text("Deep sub bass with slides").clicked() {
+                let row = browser_row(ui, "808 Bass", "808", p.accent2).on_hover_text("Deep sub bass with slides");
+                drag_out(&row, || BrowserItem::Sound("808 Bass".to_string(), Sound::Bass808));
+                if row.clicked() {
                     actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808))));
                 }
-                if browser_row(ui, "Synth", "synth", p.accent2).on_hover_text("Keys, leads and pads").clicked() {
+                let row = browser_row(ui, "Synth", "synth", p.accent2).on_hover_text("Keys, leads and pads");
+                drag_out(&row, || BrowserItem::Sound("Synth".to_string(), Sound::Synth { root: 48 }));
+                if row.clicked() {
                     actions.push(Action::Edit("Add Channel", Box::new(|b| add_channel(b, "Synth", Sound::Synth { root: 48 }))));
                 }
                 if browser_row(ui, "Sampler", "your sound", p.play).on_hover_text("An empty sampler: drop or load your own sound").clicked() {
@@ -1267,7 +1359,7 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
         egui::CollapsingHeader::new(egui::RichText::new("Samples").color(p.text).strong()).id_salt("browse_samples").default_open(true).show(
             ui,
             |ui| {
-                view.browser.show_inline(app, ui, actions);
+                view.browser.show_inline(app, ui);
             },
         );
         egui::CollapsingHeader::new(egui::RichText::new("Starter beats").color(p.text).strong())
@@ -1763,10 +1855,33 @@ fn add_channel_button(ui: &mut Ui, actions: &mut Vec<Action>) {
 }
 
 fn add_channel(b: &mut Beat, name: &str, sound: Sound) {
+    new_channel(b, name, sound);
+}
+
+/// Adds a channel to the rack and returns its id.
+fn new_channel(b: &mut Beat, name: &str, sound: Sound) -> u64 {
     let id = b.new_id();
     let taken = b.channels.iter().filter(|c| c.name.starts_with(name)).count();
     let name = if taken == 0 { name.to_string() } else { format!("{name} {}", taken + 1) };
     b.channels.push(Channel { id, name, sound, track: None });
+    id
+}
+
+/// A new pattern for a channel just dropped on the playlist, named after it and placed where it
+/// was dropped. A one-shot sound plays once at its start; an instrument's pattern is left empty
+/// for the piano roll.
+fn pattern_for_drop(b: &mut Beat, cid: u64, lane: u16, bar: u32) {
+    let Some(c) = b.channel(cid).cloned() else { return };
+    let pid = b.add_pattern(None);
+    if let Some(p) = b.pattern_mut(pid) {
+        p.name.clone_from(&c.name);
+    }
+    if !c.sound.pitched() {
+        b.set_step(pid, cid, 0, beat::Step { on: true, ..Default::default() });
+    }
+    b.current = pid;
+    b.place(pid, lane, bar);
+    b.song_mode = true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1850,11 +1965,8 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 pal().dim,
             );
             let resp = resp.on_hover_text("Click to edit · Double-click to rename · Right-click for more");
-            if resp.clicked() {
-                if !on {
-                    actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
-                }
-                view.hide_rack = false;
+            if resp.clicked() && !on {
+                actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
             }
             if resp.double_clicked() {
                 view.rename_pattern = Some((id, p.name.clone()));
@@ -2018,6 +2130,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             let lane = ((pos.y - rect.top() - RULER_H) / LANE_H).floor();
             (bar, lane)
         };
+        playlist_drop(&painter, &resp, pointer.filter(|p| !over_chrome(*p)), rect, view.bar_px, actions);
         if resp.drag_started()
             && let Some((id, r)) = pressed_clip
             && let Some(pos) = origin
@@ -2055,11 +2168,10 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                 actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
                 actions.push(Action::Transport(TransportRequest::Locate(at)));
             } else if let Some((_, _, pattern)) = hovered_clip {
-                // Clicking a clip opens its pattern in the channel rack.
+                // Clicking a clip selects its pattern (the rack, if open, shows it).
                 if pattern != b.current {
                     actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = pattern)));
                 }
-                view.hide_rack = false;
             } else if !over_chrome(pos) {
                 let (bar, lane) = to_cell(pos);
                 if bar >= 0.0 && lane >= 0.0 {
@@ -2088,6 +2200,26 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             actions.push(Action::Edit("Remove Clip", Box::new(move |b| b.remove_placement(id))));
         }
     });
+}
+
+/// Something dragged from the browser over the playlist: shows the cell it will land in, and
+/// places it there when let go. `pointer` is the pointer when it is over the lanes.
+fn playlist_drop(painter: &egui::Painter, resp: &egui::Response, pointer: Option<Pos2>, rect: Rect, bar_px: f32, actions: &mut Vec<Action>) {
+    let Some(pos) = pointer else { return };
+    let bar = ((pos.x - rect.left() - LANE_HEAD_W) / bar_px).floor();
+    let lane = ((pos.y - rect.top() - RULER_H) / LANE_H).floor();
+    if bar < 0.0 || lane < 0.0 {
+        return;
+    }
+    if resp.dnd_hover_payload::<BrowserItem>().is_some() {
+        let r = Rect::from_min_size(pos2(rect.left() + LANE_HEAD_W + bar * bar_px, rect.top() + RULER_H + lane * LANE_H), vec2(bar_px, LANE_H))
+            .shrink2(vec2(1.0, 3.0));
+        painter.rect_filled(r, CornerRadius::same(4), pal().accent.gamma_multiply(0.25));
+        painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(2.0, pal().accent), StrokeKind::Inside);
+    }
+    if let Some(item) = resp.dnd_release_payload::<BrowserItem>() {
+        actions.push(Action::DropOnPlaylist((*item).clone(), lane as u16, bar as u32));
+    }
 }
 
 /// The playlist's bar ruler and track names, pinned to the top and left of the view.
@@ -2329,6 +2461,31 @@ fn claim_sample_drops(app: &mut SoundApp, ctx: &egui::Context, rack: Rect, actio
     }
     if !paths.is_empty() {
         actions.push(Action::SampleChannels(paths));
+    }
+}
+
+/// Something dragged from the browser and let go over the channel rack becomes a channel.
+fn rack_drop(ctx: &egui::Context, rack: &egui::Response, actions: &mut Vec<Action>) {
+    if !egui::DragAndDrop::has_payload_of_type::<BrowserItem>(ctx) {
+        return;
+    }
+    let over = ctx.pointer_latest_pos().is_some_and(|p| rack.rect.contains(p) && ctx.layer_id_at(p) == Some(rack.layer_id));
+    if !over {
+        return;
+    }
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("beat_rack_drop"))).rect_stroke(
+        rack.rect.shrink(2.0),
+        CornerRadius::same(8),
+        Stroke::new(2.0, pal().accent),
+        StrokeKind::Inside,
+    );
+    if ctx.input(|i| i.pointer.any_released())
+        && let Some(item) = egui::DragAndDrop::take_payload::<BrowserItem>(ctx)
+    {
+        match (*item).clone() {
+            BrowserItem::Sound(name, sound) => actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, &name, sound)))),
+            BrowserItem::File(path) => actions.push(Action::SampleChannels(vec![path])),
+        }
     }
 }
 

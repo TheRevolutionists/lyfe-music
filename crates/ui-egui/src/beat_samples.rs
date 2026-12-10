@@ -1,5 +1,5 @@
 //! Folder-based sample library. Metadata is inferred from common pack filenames.
-use super::{Action, SoundApp};
+use super::SoundApp;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -128,7 +128,7 @@ impl Browser {
     }
     /// The sample library, drawn inside the Beat window's browser panel. The folder is kept in
     /// the settings (`UiState::sample_folder`), so the library is there at the next start.
-    pub(super) fn show_inline(&mut self, app: &mut SoundApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    pub(super) fn show_inline(&mut self, app: &mut SoundApp, ui: &mut egui::Ui) {
         let p = super::pal();
         if self.folder.as_os_str().is_empty() && !app.ui.sample_folder.is_empty() && self.error.is_empty() {
             self.read(PathBuf::from(&app.ui.sample_folder));
@@ -145,7 +145,9 @@ impl Browser {
             }
         });
         if self.folder.as_os_str().is_empty() {
-            ui.label(egui::RichText::new("Choose a folder of samples (WAV, MP3, FLAC…). Click ▶ to listen, click a name to add it.").color(p.dim).small());
+            ui.label(
+                egui::RichText::new("Choose a folder of samples (WAV, MP3, FLAC…). Click ▶ to listen, click a name to add it.").color(p.dim).small(),
+            );
         } else {
             let name = self.folder.file_name().map_or_else(|| self.folder.display().to_string(), |n| n.to_string_lossy().into_owned());
             ui.label(egui::RichText::new(name).color(p.text).strong()).on_hover_text(self.folder.display().to_string());
@@ -189,8 +191,13 @@ impl Browser {
                     self.error = format!("Couldn't play {}: {e}", sample.name);
                 }
                 let tag = [sample.kind, &sample.key, &tempo].into_iter().filter(|t| !t.is_empty() && *t != "other").collect::<Vec<_>>().join(" · ");
-                if super::browser_row(ui, &sample.name, &tag, p.accent2).on_hover_text("Click to add to the channel rack").clicked() {
-                    actions.push(Action::SampleChannels(vec![sample.path.to_string_lossy().into_owned()]));
+                let row = super::browser_row(ui, &sample.name, &tag, p.accent2)
+                    .on_hover_text("Click to hear it · drag it into the playlist or the channel rack");
+                super::drag_out(&row, || super::BrowserItem::File(sample.path.to_string_lossy().into_owned()));
+                if row.clicked()
+                    && let Err(e) = toggle_preview(&sample.path)
+                {
+                    self.error = format!("Couldn't play {}: {e}", sample.name);
                 }
             });
             if previewing(&sample.path) {
