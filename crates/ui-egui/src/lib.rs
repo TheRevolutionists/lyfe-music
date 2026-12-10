@@ -188,6 +188,8 @@ pub struct UiState {
     /// Which Lyfe Music look these settings have been moved to (0: from before the Lyfe colours).
     /// The desktop app uses it to switch older settings to the Lyfe palette once.
     pub lyfe_look: u8,
+    /// The beat window's piano roll fills the window when it opens.
+    pub piano_full: bool,
     /// The folder open in the Beat window's sample browser.
     pub sample_folder: String,
     /// The main window's size (logical points) and maximized state, and the interface scale, as
@@ -264,6 +266,7 @@ impl Default for UiState {
             language: localization::Language::default(),
             theme: theme::ThemeMode::Dark,
             lyfe_look: 0,
+            piano_full: false,
             sample_folder: String::new(),
             window_size: [1600.0, 1000.0],
             window_maximized: false,

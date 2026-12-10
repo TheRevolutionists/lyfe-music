@@ -7,6 +7,7 @@
 
 pub mod aaf;
 pub mod beat;
+pub mod beat_import;
 pub mod autosave;
 pub mod catalog;
 pub mod catalog_more;

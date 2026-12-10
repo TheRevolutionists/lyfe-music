@@ -161,7 +161,8 @@ fn services() -> Services {
             let d = match purpose {
                 "session.open" => d.add_filter("Lyfe Music Session", &["scraft"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
-                "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
+                "file.import_midi" | "beat.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
+                "beat.import_flp" => d.add_filter("FL Studio project", &["flp"]),
                 _ => d.add_filter("Audio", craft_audio::DECODE_EXTENSIONS),
             };
             d.pick_file()

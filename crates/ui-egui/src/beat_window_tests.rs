@@ -447,6 +447,113 @@ fn the_piano_roll_names_the_chord_a_click_will_place() {
     assert!(h.query_by_label("Instrument").is_some());
 }
 
+#[test]
+fn renaming_a_pattern_finishes_when_you_click_elsewhere() {
+    let mut h = harness();
+    close_rack(&mut h);
+    let id = beat(&h).current;
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.rename_pattern = Some((id, "Drums".into()));
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    // A click out in the playlist's empty lanes.
+    let r = playlist(&h);
+    press(&mut h, r.min + vec2(LANE_HEAD_W + 20.5 * 96.0, RULER_H + 10.5 * LANE_H), egui::PointerButton::Primary);
+    assert!(view(&h).rename_pattern.is_none(), "the name field doesn't get stuck");
+    assert_eq!(beat(&h).pattern(id).unwrap().name, "Drums");
+}
+
+#[test]
+fn ctrl_a_selects_every_note_and_delete_removes_them() {
+    let mut h = harness();
+    let bass = piano_with_a_note(&mut h, 100);
+    let pattern = beat(&h).current;
+    apply(
+        h.state_mut(),
+        vec![Action::Edit(
+            "Note",
+            Box::new(move |b| {
+                b.add_note(pattern, bass, PNote { start: 960, len: 480, key: 64, vel: 100, slide: false });
+            }),
+        )],
+    );
+    h.run_steps(2);
+    h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    h.run_steps(2);
+    assert_eq!(view(&h).pr_sel.len(), 2, "Ctrl+A selects both notes");
+    h.event(egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let b = beat(&h);
+    assert!(b.pattern(pattern).unwrap().notes.get(&bass).is_none_or(Vec::is_empty), "Delete removes the selection");
+}
+
+#[test]
+fn moving_a_selection_moves_every_note_the_same_way() {
+    let a = PNote { start: 0, len: 240, key: 60, vel: 100, slide: false };
+    let moved = PNote { start: 480, key: 62, ..a };
+    let d = note_delta(a, moved);
+    let b = PNote { start: 960, len: 240, key: 67, vel: 90, slide: false };
+    assert_eq!(shift_note(b, d), PNote { start: 1440, key: 69, ..b });
+    assert_eq!(shift_note(PNote { key: 127, ..b }, d).key, 127, "kept on the keyboard");
+}
+
+#[test]
+fn ctrl_wheel_zooms_the_playlist() {
+    let mut h = harness();
+    close_rack(&mut h);
+    let before = view(&h).bar_px;
+    let at = playlist(&h).min + vec2(LANE_HEAD_W + 300.0, RULER_H + 200.0);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 3.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.run_steps(4);
+    assert!(view(&h).bar_px > before, "zoomed in from {before} to {}", view(&h).bar_px);
+}
+
+#[test]
+fn dropping_a_sound_on_a_channel_swaps_it_and_keeps_its_notes() {
+    let mut h = harness();
+    let bass = piano_with_a_note(&mut h, 100);
+    let pattern = beat(&h).current;
+    apply(
+        h.state_mut(),
+        vec![Action::SwapSound(bass, BrowserItem::Sound("Grand Piano".into(), Sound::Instrument { id: "lyfe_inst_grand_piano".into(), note: None }))],
+    );
+    h.run_steps(2);
+    let b = beat(&h);
+    let c = b.channel(bass).unwrap();
+    assert_eq!(c.name, "Grand Piano");
+    assert!(matches!(c.sound, Sound::Instrument { .. }));
+    assert_eq!(b.pattern(pattern).unwrap().notes[&bass].len(), 1, "the melody stays");
+    assert!(h.state().engine.can_undo());
+    // A pattern made by dropping a sound plays just that one channel, so it can be swapped too.
+    apply(h.state_mut(), vec![Action::DropOnPlaylist(BrowserItem::Sound("Clap".into(), Sound::Drum { note: 39 }), 4, 0)]);
+    h.run_steps(2);
+    let b = beat(&h);
+    let p = b.pattern(b.current).unwrap();
+    assert_eq!(only_channel(&b, p), Some(b.channels.last().unwrap().id));
+    assert_eq!(only_channel(&b, b.patterns.first().unwrap()), None, "the starter pattern has several");
+}
+
+#[test]
+fn the_playhead_can_go_anywhere_in_the_song() {
+    let h = harness();
+    let s = h.state().engine.session();
+    assert_eq!(beat::tick_position(s, i64::from(beat::BAR_TICKS) * 3), beat::bar_range(s, 3, 1).start);
+    let half = beat::tick_position(s, i64::from(beat::BAR_TICKS) * 3 + i64::from(beat::BAR_TICKS) / 2);
+    let bar = beat::bar_range(s, 3, 1);
+    assert_eq!(half, bar.start + (bar.end - bar.start) / 2, "half way through bar 4");
+}
+
 /// Renders the window to PNGs in `LYFE_SHOTS` (a folder) for a look at the design, in every
 /// theme and with the piano roll open:
 /// `LYFE_SHOTS=dir cargo test -p soundcraft-ui-egui --lib beat_window::tests::shots -- --ignored`
@@ -498,4 +605,124 @@ fn shots() {
     h.hover_at(area.center() + vec2(120.0, 40.0));
     h.run_steps(4);
     h.render().unwrap().save(dir.join("beat-piano.png")).unwrap();
+}
+
+#[test]
+fn ctrl_dragging_a_box_selects_the_notes_in_it_without_drawing() {
+    let mut h = harness();
+    let bass = piano_with_a_note(&mut h, 100);
+    let lane = h.ctx.data(|d| d.get_temp::<Rect>(velocity_rect_id())).expect("velocity lane drawn");
+    let area = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).expect("piano roll drawn");
+    let from = pos2(lane.left() + PR_KEYS_W + 300.0, lane.top() - 40.0);
+    let to = pos2(lane.left() + PR_KEYS_W + 1.0, area.top() + 120.0);
+    drag(&mut h, from, to, egui::Modifiers::COMMAND);
+    assert_eq!(view(&h).pr_sel, vec![0], "the box picks out the note");
+    let b = beat(&h);
+    assert_eq!(b.pattern(b.current).unwrap().notes[&bass].len(), 1, "Ctrl+drag draws nothing");
+}
+
+#[test]
+fn scales_snap_drawn_notes_to_the_nearest_key_in_them() {
+    assert_eq!(scale_name((9, 2)), "A minor");
+    assert_eq!(scale_name((6, 7)), "F# blues");
+    assert_eq!(snap_to_scale(61, (0, 1)), 60, "C# isn't in C major: down to C");
+    assert_eq!(snap_to_scale(66, (0, 6)), 65, "F# in C minor pentatonic: F and G are as near; the lower wins");
+    assert_eq!(snap_to_scale(61, (0, 0)), 61, "no scale, no snapping");
+    assert!(SCALES.len() > 25 && SCALES.iter().all(|(_, s)| s.first().is_none_or(|f| *f == 0)));
+}
+
+#[test]
+fn the_piano_roll_full_screen_choice_is_remembered() {
+    let mut h = harness();
+    piano_with_a_note(&mut h, 100);
+    let floating = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).unwrap();
+    h.get_by_label("Full screen").click();
+    h.run_steps(4);
+    assert!(h.state().ui.piano_full, "the choice is kept in the settings");
+    let full = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).unwrap();
+    assert!(full.width() > floating.width() + 150.0 && full.height() > floating.height() + 100.0, "{floating:?} -> {full:?}");
+    // Closing and opening it again keeps it full screen.
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        let open = v.piano.take();
+        d.insert_temp(view_id(), v);
+        let _ = open;
+    });
+    h.run_steps(2);
+    piano_with_a_note(&mut h, 100);
+    assert_eq!(h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).unwrap(), full);
+    h.get_by_label("Exit full screen").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.piano_full);
+}
+
+#[test]
+fn a_channel_opens_its_settings_with_the_instruments_controls() {
+    let mut h = harness();
+    close_rack(&mut h);
+    let b = beat(&h);
+    let synth = b.channels.iter().find(|c| matches!(c.sound, Sound::Synth { .. })).unwrap().clone();
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.settings = Some(synth.id);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label("CHANNEL").is_some(), "volume and pan");
+    assert!(h.query_by_label("AMP").is_some() && h.query_by_label("FILTER").is_some(), "the synth's envelopes, in sections");
+    assert!(h.query_by_label("REVERB").is_some(), "quick effects");
+    // Switching on the reverb puts it in a free effect slot; the light switches it off again.
+    let t = TrackId(synth.track.unwrap());
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Add(0, "room_reverb"))]);
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Param(0, "mix".into(), 60.0)), Action::EndStroke]);
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Inst("cutoff".into(), 800.0)), Action::EndStroke]);
+    let tr = h.state().engine.session().track(t).unwrap().clone();
+    let slot = tr.mixer.inserts[0].as_ref().expect("reverb in slot 1");
+    assert_eq!((slot.plugin.as_str(), slot.params["mix"]), ("room_reverb", 60.0));
+    assert_eq!(tr.instrument.unwrap().params["cutoff"], 800.0);
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Bypass(0, true))]);
+    assert!(h.state().engine.session().track(t).unwrap().mixer.inserts[0].as_ref().unwrap().bypass);
+    assert!(h.state().engine.can_undo());
+}
+
+#[test]
+fn the_mixer_shows_the_master_first_and_the_selected_tracks_effect_slots() {
+    let mut h = harness();
+    close_rack(&mut h);
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.show_mixer = true;
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label("Mixer \u{00B7} Master").is_some(), "the Master is selected first");
+    assert!(h.query_by_label("Slot 1").is_some() && h.query_by_label("Slot 2").is_some(), "empty effect slots, ready to fill");
+}
+
+#[test]
+fn a_midi_file_becomes_a_pattern_where_it_was_dropped() {
+    let dir = std::env::temp_dir().join(format!("lyfe-midi-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Riff.mid");
+    // One track at 96 ticks a quarter: C4 then E4, a quarter each.
+    let track: Vec<u8> = vec![0x00, 0x90, 60, 100, 0x60, 0x80, 60, 64, 0x00, 0x90, 64, 90, 0x60, 0x80, 64, 64, 0x00, 0xFF, 0x2F, 0x00];
+    let mut smf = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+    smf.extend_from_slice(&(track.len() as u32).to_be_bytes());
+    smf.extend(track);
+    std::fs::write(&path, smf).unwrap();
+    let mut h = harness();
+    let before = beat(&h).patterns.len();
+    import_midi(h.state_mut(), path.to_str().unwrap(), Some((3, 4)));
+    let b = beat(&h);
+    assert_eq!(b.patterns.len(), before + 1);
+    let p = b.patterns.last().unwrap();
+    assert_eq!(p.name, "Riff");
+    assert!(b.placements.iter().any(|pl| pl.pattern == p.id && pl.lane == 3 && pl.bar == 4));
+    let notes: Vec<(u32, u8)> = p.notes.values().flatten().map(|n| (n.start, n.key)).collect();
+    assert_eq!(notes, [(0, 60), (960, 64)]);
+    assert_eq!(drop_kind(std::path::Path::new("x.flp")), Some(DropKind::FlStudio));
+    assert_eq!(drop_kind(std::path::Path::new("x.MID")), Some(DropKind::Midi));
+    assert_eq!(drop_kind(std::path::Path::new("x.wav")), Some(DropKind::Audio));
+    assert_eq!(drop_kind(std::path::Path::new("x.scraft")), None, "projects are left for the window to open");
+    let _ = std::fs::remove_dir_all(dir);
 }

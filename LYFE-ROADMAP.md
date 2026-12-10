@@ -58,6 +58,23 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Bring in FL Studio projects, instrument settings, a real mixer, in 0.31
+
+- Drop files on the window: audio on the playlist lands in that cell (anywhere else it becomes a channel), a MIDI file becomes a new pattern (placed where it was dropped), and an FL Studio project (.flp) is rebuilt as the beat. File > Import does the same with a file picker, and File > Open takes .flp and .mid too.
+- FL Studio import: channels, patterns (steps stay steps, melodies become piano-roll notes), the playlist and the tempo come across. FL's plugins can't play here, so each instrument gets the closest built-in sound by its name; samples load when their files are found (FL's factory and user folders, or next to the project). Read FL 12 to FL 2024 projects (all 40 FL Studio 2024 demo songs load). One Undo brings the old beat back.
+- Clicking a channel in the rack opens its settings: volume and pan, the instrument's own controls in sections (Amp, Filter, ...), quick Delay / Reverb / Chorus / Limiter with on/off switches, and a list of sounds of the same family to switch to (notes stay).
+- The mixer: the Master first, then a track per channel; click a track to see its ten effect slots on the right. Click a slot to pick an effect by category, the light switches it on and off, and + opens its knobs.
+- Piano roll: a Full screen button (the choice is remembered next time); Ctrl+drag draws a box that selects the notes in it; 30 scales with a root-note picker, and "Snap to scale" so drawn notes land in key.
+- Fixed: a symbol that isn't in the app's font would have crashed the new effect slots.
+
+## Swap sounds, select notes, move the playhead, in 0.30
+
+- Drag a sound from the browser onto a channel in the rack, a pattern in the list or a clip in the playlist: it pulses with "Swap to ...", and letting go swaps the instrument while keeping every step and note. (A pattern with several instruments says to drop on one in the rack.)
+- Piano roll: Ctrl+A selects every note; Ctrl+click picks notes; dragging one moves (or stretches) the whole selection; Delete removes it; Escape or a click on empty grid lets go.
+- Ctrl+mouse wheel zooms the playlist and piano roll (it never actually worked before); pressing the wheel and dragging moves around both.
+- Click or drag along the playlist's or piano roll's ruler to put the playhead anywhere; the piano roll shows it while stopped too.
+- Fixed: renaming a pattern or channel no longer gets stuck in the name box. Enter or a click elsewhere keeps the name; Escape cancels.
+
 ## Saved beats open again, in 0.29.1
 
 - Fixed: a saved project whose beat was bigger than about 4 KB (most real beats) opened as "This project has no beat yet". The file always held the whole beat; it was cut off while being read. Projects saved before the fix open with their beat.

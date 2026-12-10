@@ -61,8 +61,13 @@ pub fn open_path(app: &mut SoundApp, path: &std::path::Path) {
         run_or_ask(app, "session.open", json!({"path": p}))
     } else if lower.ends_with(".aaf") {
         app.run("window.import_aaf", json!({"path": p}))
+    } else if lower.ends_with(".flp") {
+        // FL Studio projects and MIDI files become the beat's channels and patterns.
+        crate::beat_window::import_flp(app, p);
+        Ok(Value::Null)
     } else if lower.ends_with(".mid") || lower.ends_with(".midi") || lower.ends_with(".smf") {
-        app.run("file.import_midi", json!({"path": p}))
+        crate::beat_window::import_midi(app, p, None);
+        Ok(Value::Null)
     } else {
         let at = app.engine.session().edit.selection.start;
         crate::import::start(app, json!({"path": p, "at": at}));

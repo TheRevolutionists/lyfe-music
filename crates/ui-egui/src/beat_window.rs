@@ -6,8 +6,11 @@
 //! strip per channel. All data is [`soundcraft_engine::beat`]; this file only draws it and turns
 //! clicks into edits (each one undoable). Colours follow the Lyfe, Light or Dark palette.
 
+#[path = "beat_fx.rs"]
+mod fx;
 #[path = "beat_samples.rs"]
 mod samples;
+use fx::FxChange;
 
 use crate::SoundApp;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -236,6 +239,18 @@ struct View {
     pr_tool: u8,
     /// The key under the pointer in the piano roll last frame (for the chord hint).
     pr_hover_key: Option<u8>,
+    /// Selected piano-roll notes (indices), for the channel and note count they were picked in.
+    pr_sel: Vec<usize>,
+    pr_sel_for: (u64, usize),
+    /// The channel whose settings window is open (clicking a channel in the rack opens it).
+    settings: Option<u64>,
+    /// The mixer track whose effect slots show beside the mixer, and the slot showing its knobs.
+    mix_sel: Option<u64>,
+    fx_open: Option<(u64, usize)>,
+    /// Piano roll: drawn notes land on the scale.
+    snap_scale: bool,
+    /// Piano roll: where a Ctrl+drag selection box started.
+    pr_box: Option<Pos2>,
     browser: samples::Browser,
     /// Panels the user closed with the top-bar toggles.
     hide_browser: bool,
@@ -277,8 +292,25 @@ enum Action {
     /// Something dragged from the browser and dropped on the playlist at (lane, bar): it gets a
     /// channel and a new pattern of its own, placed there.
     DropOnPlaylist(BrowserItem, u16, u32),
+    /// Something dragged from the browser and dropped on a channel (or a one-instrument pattern):
+    /// the channel takes the new sound and keeps its steps and notes.
+    SwapSound(u64, BrowserItem),
+    /// Move the playhead to a song tick (Song mode) or a tick of the looping pattern.
+    LocateTick(i64),
+    /// A MIDI file as a new pattern, placed at (lane, bar) when dropped on the playlist.
+    ImportMidi(String, Option<(u16, u32)>),
+    /// An FL Studio project, rebuilt as this beat.
+    ImportFlp(String),
+    /// Ask for a file of this kind and bring it in.
+    PickImport(DropKind),
     /// Render the song to an audio file (opens the Bounce dialog over the whole song).
     Export,
+    /// A change to a track's instrument settings or effect slots.
+    Fx(TrackId, FxChange),
+    /// Give the project a Master track (the mixer's first strip) if it has none.
+    EnsureMaster,
+    /// Piano roll full screen on or off (remembered for next time).
+    PianoFull(bool),
     /// Switch the palette (Lyfe, Light, Dark, System).
     Theme(crate::theme::ThemeMode),
 }
@@ -305,6 +337,10 @@ thread_local! {
     static PANEL_KEY: std::cell::Cell<Option<egui::Key>> = const { std::cell::Cell::new(None) };
     /// A channel whose piano roll should open next frame (an instrument just dropped on the playlist).
     static OPEN_PIANO: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// A browser sound is over a swap target this frame (the rack then doesn't light up whole).
+    static SWAP_HOVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Where the playlist was last drawn: its whole grid, the part on screen, and pixels per bar.
+    static PLAYLIST_AT: std::cell::Cell<Option<(Rect, Rect, f32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Something being dragged out of the browser.
@@ -333,6 +369,89 @@ fn drag_out(resp: &egui::Response, item: impl FnOnce() -> BrowserItem) {
     if resp.hovered() && !resp.dragged() {
         resp.ctx.set_cursor_icon(egui::CursorIcon::Grab);
     }
+}
+
+/// The one channel a pattern plays, if it plays exactly one (a pattern made by dropping a sound).
+fn only_channel(b: &Beat, p: &Pattern) -> Option<u64> {
+    let mut it = b.channels.iter().filter(|c| p.plays(c.id));
+    let first = it.next()?.id;
+    it.next().is_none().then_some(first)
+}
+
+/// A place a browser sound can be dropped to swap a channel's sound (`cid`; `None` when the
+/// pattern under the pointer has several instruments). While one is dragged over `r` it pulses
+/// and says what will happen; let go and the swap is made. Returns whether it is dragged over `r`.
+fn swap_drop(ui: &Ui, r: Rect, cid: Option<u64>, actions: &mut Vec<Action>) -> bool {
+    let ctx = ui.ctx();
+    let Some(item) = egui::DragAndDrop::payload::<BrowserItem>(ctx) else { return false };
+    let Some(pos) = ctx.pointer_latest_pos() else { return false };
+    if !r.contains(pos) || !ui.clip_rect().contains(pos) || ctx.layer_id_at(pos) != Some(ui.layer_id()) {
+        return false;
+    }
+    let pulse = 0.5 + 0.5 * (ctx.input(|i| i.time) as f32 * 6.0).sin();
+    let painter = ui.painter().with_clip_rect(ui.clip_rect());
+    let text = match cid {
+        Some(_) => {
+            painter.rect_filled(r, CornerRadius::same(6), pal().accent.gamma_multiply(0.15 + 0.2 * pulse));
+            painter.rect_stroke(r.expand(pulse * 2.0), CornerRadius::same(6), Stroke::new(2.0, pal().accent), StrokeKind::Outside);
+            format!("Swap to {}", item.name())
+        }
+        None => {
+            painter.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.5, pal().dim), StrokeKind::Inside);
+            "Several instruments: drop on one in the rack".to_string()
+        }
+    };
+    let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), pal().on_accent);
+    let tag =
+        Rect::from_min_size(pos2(r.right() - galley.size().x - 14.0, r.center().y - galley.size().y / 2.0 - 3.0), galley.size() + vec2(10.0, 6.0));
+    painter.rect_filled(tag, CornerRadius::same(4), if cid.is_some() { pal().accent } else { pal().dim });
+    painter.galley(tag.min + vec2(5.0, 3.0), galley, pal().on_accent);
+    ctx.request_repaint();
+    SWAP_HOVER.with(|h| h.set(true));
+    if let Some(cid) = cid
+        && ctx.input(|i| i.pointer.any_released())
+        && let Some(item) = egui::DragAndDrop::take_payload::<BrowserItem>(ctx)
+    {
+        actions.push(Action::SwapSound(cid, (*item).clone()));
+    }
+    true
+}
+
+/// Pressing the mouse wheel and dragging moves around a scroll area.
+fn middle_pan(ui: &Ui) {
+    let (down, delta, pos) = ui.input(|i| (i.pointer.middle_down(), i.pointer.delta(), i.pointer.latest_pos()));
+    if down && pos.is_some_and(|p| ui.clip_rect().contains(p)) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if delta != egui::Vec2::ZERO {
+            ui.scroll_with_delta(delta);
+        }
+    }
+}
+
+/// Ctrl+mouse wheel over this part of the window: how much to zoom (1.0 for none).
+fn wheel_zoom(ui: &Ui) -> f32 {
+    if !ui.rect_contains_pointer(ui.max_rect()) {
+        return 1.0;
+    }
+    ui.ctx().input(|i| {
+        let wheel = if i.modifiers.command { 1.0 + (i.smooth_scroll_delta.y + i.smooth_scroll_delta.x) / 400.0 } else { 1.0 };
+        i.zoom_delta() * wheel
+    })
+}
+
+/// A name being edited in place: focused when it opens, kept on Enter or a click elsewhere,
+/// dropped on Escape. Returns `Some(keep)` when the edit is over.
+fn rename_done(ui: &Ui, r: &egui::Response, key: egui::Id) -> Option<bool> {
+    if !ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+        r.request_focus();
+        ui.ctx().data_mut(|d| d.insert_temp(key, true));
+        return None;
+    }
+    if r.has_focus() && !r.clicked_elsewhere() {
+        return None;
+    }
+    ui.ctx().data_mut(|d| d.remove::<bool>(key));
+    Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)))
 }
 
 /// While something from the browser is being dragged: its name follows the pointer.
@@ -372,6 +491,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         app.engine.mark_clean();
     }
     let ctx = ui.ctx().clone();
+    SWAP_HOVER.with(|h| h.set(false));
     let mut view: View = ctx.data_mut(|d| d.get_temp::<View>(view_id())).unwrap_or_default();
     if view.bar_px <= 0.0 {
         view.bar_px = 96.0;
@@ -436,6 +556,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                 .rect;
             panel_windows(app, &ctx, area, &b, &mut view, &mut actions);
             drag_ghost(&ctx);
+            claim_file_drops(app, &ctx, &mut actions);
         }
     }
     // A gesture ends when no button is held.
@@ -485,33 +606,58 @@ fn panel_windows(app: &mut SoundApp, ctx: &egui::Context, area: Rect, b: &Beat, 
     }
     if let Some((c, pat)) = piano_target(b, view) {
         let mut open = true;
-        egui::Window::new(format!("Piano roll  \u{00B7}  {}  \u{00B7}  {}", c.name, pat.name))
-            .id(egui::Id::unique("beat_piano_window"))
+        let full = app.ui.piano_full;
+        // Full screen is a window of its own, so the floating one keeps its place and size.
+        let window = egui::Window::new(format!("Piano roll  \u{00B7}  {}  \u{00B7}  {}", c.name, pat.name))
+            .id(egui::Id::unique(if full { "beat_piano_full" } else { "beat_piano_window" }))
             .open(&mut open)
             .frame(frame)
             .constrain_to(area)
-            .default_pos(area.min + vec2(70.0, 70.0))
-            .default_size(vec2((area.width() * 0.84).min(1400.0), (area.height() * 0.74).max(320.0)))
-            .collapsible(false)
-            .resizable(true)
-            .show(ctx, |ui| piano_roll(app, ui, b, view, actions));
+            .collapsible(false);
+        let window = if full {
+            window.fixed_rect(area).resizable(false)
+        } else {
+            window
+                .default_pos(area.min + vec2(70.0, 70.0))
+                .default_size(vec2((area.width() * 0.84).min(1400.0), (area.height() * 0.74).max(320.0)))
+                .resizable(true)
+        };
+        window.show(ctx, |ui| piano_roll(app, ui, b, view, actions));
         if !open {
             view.piano = None;
         }
     }
+    if let Some(c) = view.settings.and_then(|id| b.channel(id)).cloned() {
+        let mut open = true;
+        egui::Window::new(format!("{}  \u{00B7}  {}", c.name, sound_title(&c.sound)))
+            .id(egui::Id::unique("beat_channel_settings"))
+            .open(&mut open)
+            .frame(frame)
+            .constrain_to(area)
+            .default_pos(area.min + vec2(90.0, 60.0))
+            .default_size(vec2((area.width() * 0.7).clamp(560.0, 1100.0), 360.0))
+            .collapsible(false)
+            .resizable(true)
+            .show(ctx, |ui| fx::channel_settings(app, ui, &c, view, actions));
+        if !open {
+            view.settings = None;
+        }
+    } else {
+        view.settings = None;
+    }
     if view.show_mixer {
         let mut open = true;
-        let width = (b.channels.len() as f32 + 1.0) * 88.0 + 60.0;
+        let width = (b.channels.len() as f32 + 1.0) * 88.0 + 60.0 + 330.0;
         egui::Window::new("Mixer")
             .id(egui::Id::unique("beat_mixer_window"))
             .open(&mut open)
             .frame(frame)
             .constrain_to(area)
             .default_pos(pos2(area.left() + 40.0, area.bottom() - 270.0))
-            .default_size(vec2(width.min(area.width() - 80.0), 220.0))
+            .default_size(vec2(width.min(area.width() - 80.0), 330.0))
             .collapsible(false)
             .resizable(true)
-            .show(ctx, |ui| mixer_strip(app, ui, b, actions));
+            .show(ctx, |ui| mixer_strip(app, ui, b, view, actions));
         if !open {
             view.show_mixer = false;
         }
@@ -539,8 +685,16 @@ pub(crate) fn menu_bar(app: &mut SoundApp, ui: &mut Ui) {
                         menu_path(app, ui, "File > Save Session", "Save");
                         menu_path(app, ui, "File > Save Session As...", "Save as…");
                         ui.separator();
-                        menu_path(app, ui, "File > Import > Audio...", "Import audio…");
-                        menu_path(app, ui, "File > Import > MIDI...", "Import MIDI…");
+                        for (label, kind) in [
+                            ("Import audio as channels…", DropKind::Audio),
+                            ("Import MIDI as a pattern…", DropKind::Midi),
+                            ("Import FL Studio project…", DropKind::FlStudio),
+                        ] {
+                            if ui.add_enabled(beat.is_some(), egui::Button::new(label)).clicked() {
+                                actions.push(Action::PickImport(kind));
+                                ui.close();
+                            }
+                        }
                         ui.menu_button("Export", |ui| {
                             if ui.add_enabled(beat.is_some(), egui::Button::new("Song as audio (WAV, MP3, …)")).clicked() {
                                 actions.push(Action::Export);
@@ -845,6 +999,51 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                 }
                 OPEN_PIANO.with(|o| o.set(Some(cid)));
             }
+            Action::SwapSound(cid, item) => {
+                let name = item.name();
+                let (sound, path) = match item {
+                    BrowserItem::Sound(_, sound) => (sound, None),
+                    BrowserItem::File(path) => (Sound::Sample, Some(path)),
+                };
+                let before = app.engine.session_arc();
+                beat::edit(app.engine.session_mut(), |b| {
+                    let taken = b.channels.iter().filter(|c| c.id != cid && c.name.starts_with(&name)).count();
+                    let new_name = if taken == 0 { name.clone() } else { format!("{name} {}", taken + 1) };
+                    set_sound(b, cid, sound);
+                    if let Some(ch) = b.channels.iter_mut().find(|ch| ch.id == cid) {
+                        ch.name = new_name;
+                    }
+                });
+                app.engine.push_undo("Swap Sound", before);
+                if let Some(path) = path
+                    && let Some(t) = beat::load(app.engine.session()).and_then(|b| b.channel(cid).and_then(|c| c.track))
+                {
+                    let _ = app.run("mix.sampler_load", json!({"track": t, "path": path}));
+                }
+            }
+            Action::LocateTick(tick) => {
+                let at = beat::tick_position(app.engine.session(), tick);
+                app.engine.transport_requests.push(TransportRequest::Locate(at));
+            }
+            Action::ImportMidi(path, at) => import_midi(app, &path, at),
+            Action::ImportFlp(path) => import_flp(app, &path),
+            Action::Fx(t, change) => fx::apply_fx(app, t, change),
+            Action::EnsureMaster => {
+                if !app.engine.session().tracks.iter().any(|t| t.kind == soundcraft_model::TrackKind::Master) {
+                    // Opening the mixer isn't a change to save.
+                    let clean = !app.engine.is_dirty();
+                    let _ = app.run("track.new", json!({"kind": "master", "name": "Master"}));
+                    if clean {
+                        app.engine.mark_clean();
+                    }
+                }
+            }
+            Action::PianoFull(on) => {
+                app.ui.piano_full = on;
+                // Saved with the settings right away, like the recent list.
+                app.recent_changed = true;
+            }
+            Action::PickImport(kind) => pick_import(app, kind),
             Action::SampleChannels(paths) => {
                 for path in paths {
                     let name = std::path::Path::new(&path).file_stem().and_then(|x| x.to_str()).unwrap_or("Sample").to_string();
@@ -1264,6 +1463,18 @@ fn instrument_menus(ui: &mut Ui) -> Option<(&'static str, Sound)> {
     picked
 }
 
+/// What a channel's sound is called, for its settings window's title.
+fn sound_title(sound: &Sound) -> String {
+    match sound {
+        Sound::Drum { .. } => "Drum Machine".to_string(),
+        Sound::Sample => "Sampler".to_string(),
+        Sound::Bass808 => "808 Bass".to_string(),
+        Sound::Synth { .. } => "Synth".to_string(),
+        Sound::Keys { model } => KEYS_SOUNDS.iter().find(|k| k.2 == *model).map_or("Lyfe Keys", |k| k.0).to_string(),
+        Sound::Instrument { id, .. } => soundcraft_dsp::plugin_info(id).map_or("Instrument", |i| i.name).to_string(),
+    }
+}
+
 /// A short tag for a channel's sound in the rack.
 fn sound_tag(sound: &Sound) -> &'static str {
     match sound {
@@ -1458,6 +1669,12 @@ fn pattern_tick(app: &SoundApp, b: &Beat, p: &Pattern) -> Option<i64> {
     if !app.is_playing() {
         return None;
     }
+    playhead_tick(app, b, p)
+}
+
+/// Where the playhead is inside pattern `p`, in ticks, playing or not (`None` in Song mode when
+/// no clip of `p` is under it).
+fn playhead_tick(app: &SoundApp, b: &Beat, p: &Pattern) -> Option<i64> {
     let s = app.engine.session();
     let bb = s.tempo.bar_beat_at(app.position(), s.sample_rate);
     let in_song = ((bb.bar - 1) * 16 + (bb.beat - 1) * 4) * beat::STEP_TICKS + bb.tick;
@@ -1482,6 +1699,21 @@ fn channel_row(
     view: &mut View,
     actions: &mut Vec<Action>,
 ) {
+    let row = channel_row_inner(app, ui, b, p, c, playing, view, actions);
+    swap_drop(ui, row, Some(c.id), actions);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn channel_row_inner(
+    app: &mut SoundApp,
+    ui: &mut Ui,
+    b: &Beat,
+    p: &Pattern,
+    c: &Channel,
+    playing: Option<usize>,
+    view: &mut View,
+    actions: &mut Vec<Action>,
+) -> Rect {
     let track = c.track.map(TrackId);
     let mixer = track.and_then(|t| app.engine.session().track(t)).map(|t| t.mixer.clone());
     ui.horizontal(|ui| {
@@ -1520,7 +1752,9 @@ fn channel_row(
         channel_name(app, ui, b, c, view, actions);
         piano_button(ui, p, c, view);
         steps(ui, b, p, c, playing, view, actions);
-    });
+    })
+    .response
+    .rect
 }
 
 /// A small rotary knob; dragging up/down changes it, double-click resets. Returns the new value.
@@ -1558,11 +1792,10 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
         && *rid == id
     {
         let r = ui.add_sized(vec2(NAME_W, STEP_H), egui::TextEdit::singleline(text));
-        r.request_focus();
-        if r.lost_focus() {
+        if let Some(keep) = rename_done(ui, &r, egui::Id::unique(("rename_channel", id))) {
             let name = text.trim().to_string();
             view.rename_channel = None;
-            if !name.is_empty() {
+            if keep && !name.is_empty() {
                 actions.push(Action::Edit(
                     "Rename Channel",
                     Box::new(move |b| {
@@ -1589,9 +1822,14 @@ fn channel_name(app: &mut SoundApp, ui: &mut Ui, b: &Beat, c: &Channel, view: &m
     if let (Sound::Sample, Some(t)) = (&c.sound, c.track) {
         crate::panels::sampler_window::drop_target(app, ui.ctx(), r, TrackId(t));
     }
-    let resp = resp.on_hover_text("Click to select · Double-click to rename · Right-click for more");
+    let resp = resp.on_hover_text("Click: instrument settings · Double-click: rename · Right-click: more");
+    // A click opens (or closes) its settings, as in a pattern DAW; the second click of a
+    // double-click (rename) leaves them as the first left them.
     if resp.clicked() {
         view.selected = Some(id);
+        if !resp.double_clicked() {
+            view.settings = if view.settings == Some(id) { None } else { Some(id) };
+        }
     }
     if resp.double_clicked() {
         view.rename_channel = Some((id, c.name.clone()));
@@ -1931,11 +2169,10 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 && *rid == id
             {
                 let r = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                r.request_focus();
-                if r.lost_focus() {
+                if let Some(keep) = rename_done(ui, &r, egui::Id::unique(("rename_pattern", id))) {
                     let name = text.trim().to_string();
                     view.rename_pattern = None;
-                    if !name.is_empty() {
+                    if keep && !name.is_empty() {
                         actions.push(Action::Edit(
                             "Rename Pattern",
                             Box::new(move |b| {
@@ -1974,6 +2211,7 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 FontId::proportional(10.0),
                 pal().dim,
             );
+            swap_drop(ui, resp.rect, only_channel(b, p), actions);
             let resp = resp.on_hover_text("Click to edit · Double-click to rename · Right-click for more");
             if resp.clicked() && !on {
                 actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
@@ -2043,15 +2281,17 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
     let lanes = (b.lanes(12) + 2).max(fill);
     let bars = (b.song_bars() + 16).max(32);
     // Ctrl+wheel zooms.
-    let zoom = ui.ctx().input(|i| if i.modifiers.command { i.smooth_scroll_delta.y } else { 0.0 });
-    if zoom != 0.0 && ui.ui_contains_pointer() {
-        view.bar_px = (view.bar_px * (1.0 + zoom / 400.0)).clamp(24.0, 400.0);
+    let zoom = wheel_zoom(ui);
+    if zoom != 1.0 {
+        view.bar_px = (view.bar_px * zoom).clamp(24.0, 400.0);
     }
     let width = LANE_HEAD_W + bars as f32 * view.bar_px;
     let height = RULER_H + f32::from(lanes) * LANE_H;
     egui::ScrollArea::both().id_salt("playlist_scroll").auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+        middle_pan(ui);
         ui.ctx().data_mut(|d| d.insert_temp(playlist_rect_id(), rect));
+        PLAYLIST_AT.with(|p| p.set(Some((rect, ui.clip_rect().intersect(rect), view.bar_px))));
         let painter = ui.painter_at(rect);
         let x_of = |bar: f32| rect.left() + LANE_HEAD_W + bar * view.bar_px;
         let lane_top = |lane: f32| rect.top() + RULER_H + lane * LANE_H;
@@ -2140,8 +2380,22 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             let lane = ((pos.y - rect.top() - RULER_H) / LANE_H).floor();
             (bar, lane)
         };
-        playlist_drop(&painter, &resp, pointer.filter(|p| !over_chrome(*p)), rect, view.bar_px, actions);
-        if resp.drag_started()
+        let over_clip = hovered_clip.is_some_and(|(_, r, pattern)| swap_drop(ui, r, b.pattern(pattern).and_then(|p| only_channel(b, p)), actions));
+        if !over_clip {
+            playlist_drop(&painter, &resp, pointer.filter(|p| !over_chrome(*p)), rect, view.bar_px, actions);
+        }
+        // Click or drag along the ruler: the playhead goes there.
+        if (resp.clicked() || resp.dragged_by(egui::PointerButton::Primary))
+            && origin.is_some_and(|o| o.y < ruler_y + RULER_H && o.x > head_x + LANE_HEAD_W)
+            && let Some(pos) = pointer
+        {
+            let tick = ((pos.x - rect.left() - LANE_HEAD_W) / view.bar_px * beat::BAR_TICKS as f32).max(0.0) as i64;
+            if !b.song_mode {
+                actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
+            }
+            actions.push(Action::LocateTick((tick / beat::STEP_TICKS) * beat::STEP_TICKS));
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary)
             && let Some((id, r)) = pressed_clip
             && let Some(pos) = origin
         {
@@ -2171,12 +2425,10 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
         if resp.clicked()
             && let Some(pos) = pointer
         {
-            // A click in the ruler moves the playhead there.
-            if pos.y < ruler_y + RULER_H && pos.x > head_x + LANE_HEAD_W {
-                let bar = ((pos.x - rect.left() - LANE_HEAD_W) / view.bar_px).floor().max(0.0) as u32;
-                let at = beat::bar_range(app.engine.session(), bar, 1).start;
-                actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
-                actions.push(Action::Transport(TransportRequest::Locate(at)));
+            let in_ruler = pos.y < ruler_y + RULER_H && pos.x > head_x + LANE_HEAD_W;
+            // A click in the ruler moved the playhead (above).
+            if in_ruler {
+                // Nothing more.
             } else if let Some((_, _, pattern)) = hovered_clip {
                 // Clicking a clip selects its pattern (the rack, if open, shows it).
                 if pattern != b.current {
@@ -2325,32 +2577,56 @@ fn clip_shape(painter: &egui::Painter, r: Rect, p: &Pattern, b: &Beat, current: 
 // ---------------------------------------------------------------------------------------------
 // Mixer strip
 
-fn mixer_strip(app: &SoundApp, ui: &mut Ui, b: &Beat, actions: &mut Vec<Action>) {
+fn mixer_strip(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Drag a fader · double-click resets · M mutes · S solos").color(pal().dim).small());
+        ui.label(
+            egui::RichText::new("Click a track to see its effects · drag a fader · double-click resets · M mutes · S solos").color(pal().dim).small(),
+        );
     });
-    egui::ScrollArea::horizontal().id_salt("beat_mixer_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for (i, c) in b.channels.iter().enumerate() {
-                let Some(t) = c.track.map(TrackId) else { continue };
-                let Some(tr) = app.engine.session().track(t) else { continue };
-                let color = crate::theme::rgb(soundcraft_model::TRACK_COLORS[i % soundcraft_model::TRACK_COLORS.len()]);
-                strip(app, ui, t, &c.name, color, Fader::of(&tr.mixer.pan, tr.mixer.volume_db, tr.mixer.mute, tr.mixer.solo), actions);
-            }
-            if let Some(master) = app.engine.session().tracks.iter().find(|t| t.kind == soundcraft_model::TrackKind::Master) {
-                ui.add_space(10.0);
-                strip(
-                    app,
-                    ui,
-                    master.id,
-                    "Master",
-                    pal().accent2,
-                    Fader::of(&master.mixer.pan, master.mixer.volume_db, master.mixer.mute, master.mixer.solo),
-                    actions,
-                );
-            }
+    let master = app.engine.session().tracks.iter().find(|t| t.kind == soundcraft_model::TrackKind::Master);
+    if master.is_none() {
+        actions.push(Action::EnsureMaster);
+    }
+    // Every channel is a mixer track; the Master comes first, as in a pattern DAW's mixer.
+    let mut tracks: Vec<(TrackId, String, Color32)> = Vec::new();
+    if let Some(m) = master {
+        tracks.push((m.id, "Master".to_string(), pal().accent2));
+    }
+    for (i, c) in b.channels.iter().enumerate() {
+        if let Some(t) = c.track.map(TrackId) {
+            tracks.push((t, c.name.clone(), crate::theme::rgb(soundcraft_model::TRACK_COLORS[i % soundcraft_model::TRACK_COLORS.len()])));
+        }
+    }
+    // The Master is picked first once it exists (it's made on the mixer's first showing).
+    if master.is_some() && !tracks.iter().any(|(t, _, _)| Some(t.0) == view.mix_sel) {
+        view.mix_sel = tracks.first().map(|(t, _, _)| t.0);
+    }
+    let panel_w = 320.0;
+    let strips_w = (ui.available_width() - panel_w - 12.0).max(120.0);
+    let height = ui.available_height();
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui(vec2(strips_w, height), |ui| {
+            egui::ScrollArea::horizontal().id_salt("beat_mixer_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (n, (t, name, color)) in tracks.iter().enumerate() {
+                        let Some(tr) = app.engine.session().track(*t) else { continue };
+                        let fader = Fader::of(&tr.mixer.pan, tr.mixer.volume_db, tr.mixer.mute, tr.mixer.solo);
+                        let label = if n == 0 && master.is_some() { name.clone() } else { format!("{}  {name}", n) };
+                        if strip(app, ui, *t, &label, *color, fader, view.mix_sel == Some(t.0), actions) {
+                            view.mix_sel = Some(t.0);
+                        }
+                        if n == 0 && master.is_some() {
+                            ui.add_space(8.0);
+                        }
+                    }
+                });
+            });
         });
+        ui.separator();
+        if let Some((t, name, _)) = tracks.iter().find(|(t, _, _)| Some(t.0) == view.mix_sel) {
+            ui.allocate_ui(vec2(panel_w, height), |ui| ui.vertical(|ui| fx::insert_panel(app, ui, *t, name, view, actions)));
+        }
     });
 }
 
@@ -2368,9 +2644,16 @@ impl Fader {
     }
 }
 
-fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, color: Color32, mixer: Fader, actions: &mut Vec<Action>) {
+/// One mixer track's strip; returns whether it was clicked (to select it).
+#[allow(clippy::too_many_arguments)]
+fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, color: Color32, mixer: Fader, selected: bool, actions: &mut Vec<Action>) -> bool {
     let p = pal();
-    egui::Frame::NONE.fill(p.card).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(6, 5)).show(ui, |ui| {
+    let frame = egui::Frame::NONE
+        .fill(if selected { p.card_hi } else { p.card })
+        .stroke(Stroke::new(if selected { 2.0 } else { 0.0 }, if selected { p.accent } else { Color32::TRANSPARENT }))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(6, 5));
+    let shown = frame.show(ui, |ui| {
         ui.set_width(70.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -2436,6 +2719,7 @@ fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, color: Color32, mi
             });
         });
     });
+    shown.response.interact(Sense::click()).clicked()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2474,13 +2758,218 @@ fn claim_sample_drops(app: &mut SoundApp, ctx: &egui::Context, rack: Rect, actio
     }
 }
 
+/// What a dropped file is, by its name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DropKind {
+    Audio,
+    Midi,
+    FlStudio,
+}
+
+pub(crate) fn drop_kind(path: &std::path::Path) -> Option<DropKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mid" | "midi" | "smf" => Some(DropKind::Midi),
+        "flp" => Some(DropKind::FlStudio),
+        _ if crate::panels::sampler_window::is_audio_name(path) => Some(DropKind::Audio),
+        _ => None,
+    }
+}
+
+/// Files dropped anywhere else in the beat window: audio on the playlist lands in the cell under
+/// the pointer (elsewhere it becomes a channel), MIDI becomes a pattern, and an FL Studio project
+/// is rebuilt as the beat. Anything else (a Lyfe Music project) is left to the window to open.
+fn claim_file_drops(app: &mut SoundApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    let at = PLAYLIST_AT.with(std::cell::Cell::get);
+    let cell = |pos: Option<Pos2>| -> Option<(u16, u32)> {
+        let (rect, shown, bar_px) = at?;
+        let p = pos.filter(|p| shown.contains(*p))?;
+        let bar = ((p.x - rect.left() - LANE_HEAD_W) / bar_px).floor();
+        let lane = ((p.y - rect.top() - RULER_H) / LANE_H).floor();
+        (bar >= 0.0 && lane >= 0.0).then(|| ((lane as u16).min(beat::MAX_LANES - 1), bar as u32))
+    };
+    let mut samples = Vec::new();
+    let mut keep = Vec::new();
+    for (file, pos) in std::mem::take(&mut app.pending_drops) {
+        let kind = drop_kind(file.path()).filter(|_| file.path().is_absolute());
+        let Some(kind) = kind else {
+            keep.push((file, pos));
+            continue;
+        };
+        let path = match crate::dialogs::unicode(file.path()) {
+            Ok(p) => p.to_string(),
+            Err(e) => {
+                app.ui.status = crate::localization::error_text(&e.to_string());
+                continue;
+            }
+        };
+        match (kind, cell(pos)) {
+            (DropKind::Audio, Some((lane, bar))) => actions.push(Action::DropOnPlaylist(BrowserItem::File(path), lane, bar)),
+            (DropKind::Audio, None) => samples.push(path),
+            (DropKind::Midi, at) => actions.push(Action::ImportMidi(path, at)),
+            (DropKind::FlStudio, _) => actions.push(Action::ImportFlp(path)),
+        }
+    }
+    app.pending_drops = keep;
+    if !samples.is_empty() {
+        actions.push(Action::SampleChannels(samples));
+    }
+    // Light up the playlist cell a dragged-in file would land in.
+    let hovering = ctx.input(|i| (!i.raw.hovered_files.is_empty()).then(|| i.pointer.latest_pos()).flatten());
+    if let (Some(pos), Some((rect, _, bar_px))) = (hovering, at)
+        && let Some((lane, bar)) = cell(Some(pos))
+    {
+        let r = Rect::from_min_size(
+            pos2(rect.left() + LANE_HEAD_W + bar as f32 * bar_px, rect.top() + RULER_H + f32::from(lane) * LANE_H),
+            vec2(bar_px, LANE_H),
+        )
+        .shrink2(vec2(1.0, 3.0));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("beat_file_drop")));
+        painter.rect_filled(r, CornerRadius::same(4), pal().accent.gamma_multiply(0.25));
+        painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(2.0, pal().accent), StrokeKind::Inside);
+    }
+}
+
+/// Ask for audio, MIDI or an FL Studio project and bring it into the beat.
+fn pick_import(app: &mut SoundApp, kind: DropKind) {
+    let picked: Vec<std::path::PathBuf> = match kind {
+        DropKind::Audio => app.services.pick_open_many.as_ref().map(|pick| pick("beat.import_audio")).unwrap_or_default(),
+        DropKind::Midi => app.services.pick_open.as_ref().and_then(|pick| pick("beat.import_midi", &["mid", "midi", "smf"])).into_iter().collect(),
+        DropKind::FlStudio => app.services.pick_open.as_ref().and_then(|pick| pick("beat.import_flp", &["flp"])).into_iter().collect(),
+    };
+    let mut samples = Vec::new();
+    for path in picked {
+        match crate::dialogs::unicode(&path) {
+            Ok(p) => match kind {
+                DropKind::Audio => samples.push(p.to_string()),
+                DropKind::Midi => import_midi(app, p, None),
+                DropKind::FlStudio => import_flp(app, p),
+            },
+            Err(e) => app.ui.status = crate::localization::error_text(&e.to_string()),
+        }
+    }
+    if !samples.is_empty() {
+        apply(app, vec![Action::SampleChannels(samples)]);
+    }
+}
+
+/// Add a MIDI file to the beat as a new pattern (placed at `at` when given).
+pub(crate) fn import_midi(app: &mut SoundApp, path: &str, at: Option<(u16, u32)>) {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            app.ui.status = format!("Couldn't read {path}: {e}");
+            return;
+        }
+    };
+    let name = std::path::Path::new(path).file_stem().and_then(|x| x.to_str()).unwrap_or("MIDI").to_string();
+    let before = app.engine.session_arc();
+    let mut result = Ok((0, None));
+    beat::edit(app.engine.session_mut(), |b| {
+        result = soundcraft_engine::beat_import::midi_into(b, &bytes, &name);
+        if let (Ok((pid, _)), Some((lane, bar))) = (&result, at) {
+            b.place(*pid, lane, bar);
+        }
+    });
+    match result {
+        Ok(_) => {
+            app.engine.push_undo("Import MIDI", before);
+            app.ui.status = format!("Added {name} as a pattern");
+        }
+        // A refused file changes nothing (no channels are made before the notes are found).
+        Err(e) => app.ui.status = e,
+    }
+}
+
+/// Where FL Studio keeps a sample it saved as `saved` (with `%FLStudioFactoryData%` and the
+/// like), or the same file name next to the project.
+fn find_fl_sample(saved: &str, project_dir: &std::path::Path) -> Option<String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    let installs: Vec<std::path::PathBuf> = ["C:\\Program Files\\Image-Line", "C:\\Program Files (x86)\\Image-Line"]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|r| r.flatten().map(|e| e.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("FL Studio")))
+        .collect();
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let user_data = std::path::Path::new(&home).join("Documents").join("Image-Line").join("FL Studio");
+    if let Some(rest) = saved.strip_prefix("%FLStudioFactoryData%") {
+        candidates.extend(installs.iter().map(|i| std::path::PathBuf::from(format!("{}{rest}", i.display()))));
+    } else if let Some(rest) = saved.strip_prefix("%FLStudioUserData%") {
+        candidates.push(std::path::PathBuf::from(format!("{}{rest}", user_data.display())));
+    } else {
+        // Other %NAME% parts are environment variables.
+        let mut s = saved.to_string();
+        while let Some(a) = s.find('%') {
+            let Some(len) = s[a + 1..].find('%') else { break };
+            let value = std::env::var(&s[a + 1..a + 1 + len]).unwrap_or_default();
+            s.replace_range(a..a + len + 2, &value);
+        }
+        candidates.push(s.into());
+    }
+    let file = saved.rsplit(['\\', '/']).next().unwrap_or(saved);
+    for sub in ["", "Audio", "Samples", "Sounds", "Recorded", "Rendered"] {
+        candidates.push(project_dir.join(sub).join(file));
+    }
+    candidates.into_iter().find(|c| c.is_file()).and_then(|c| c.to_str().map(str::to_string))
+}
+
+/// Rebuild an FL Studio project as this beat: its channels, patterns, playlist and tempo, with
+/// the nearest built-in sound for each instrument. One Undo step brings the old beat back.
+pub(crate) fn import_flp(app: &mut SoundApp, path: &str) {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            app.ui.status = format!("Couldn't read {path}: {e}");
+            return;
+        }
+    };
+    let dir = std::path::Path::new(path).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let imported = match soundcraft_engine::beat_import::read_flp(&bytes, &|s| find_fl_sample(s, &dir)) {
+        Ok(i) => i,
+        Err(e) => {
+            app.ui.status = e;
+            return;
+        }
+    };
+    let mut fresh = imported.beat;
+    let before = app.engine.session_arc();
+    let s = app.engine.session_mut();
+    if let Some(old) = beat::load(s) {
+        let gone: Vec<u64> = old.channels.iter().filter_map(|c| c.track).collect();
+        s.tracks.retain(|t| !gone.contains(&t.id.0));
+    }
+    if let Some(bpm) = imported.bpm.filter(|b| (20.0..=999.0).contains(b)) {
+        let _ = s.tempo.set_tempo(0, bpm);
+    }
+    beat::compile(s, &mut fresh);
+    beat::store(s, &fresh);
+    app.engine.push_undo("Import FL Studio Project", before);
+    for (cid, sample) in &imported.samples {
+        if let Some(t) = fresh.channel(*cid).and_then(|c| c.track) {
+            let _ = app.run("mix.sampler_load", json!({"track": t, "path": sample}));
+        }
+    }
+    let name = std::path::Path::new(path).file_stem().and_then(|x| x.to_str()).unwrap_or("project");
+    let missing = imported.missing.len();
+    app.ui.status = if missing == 0 {
+        format!("Brought in {name}: {} channels, {} patterns", fresh.channels.len(), fresh.patterns.len())
+    } else {
+        format!(
+            "Brought in {name}: {} channels, {} patterns ({missing} samples not found; those use built-in sounds)",
+            fresh.channels.len(),
+            fresh.patterns.len()
+        )
+    };
+}
+
 /// Something dragged from the browser and let go over the channel rack becomes a channel.
 fn rack_drop(ctx: &egui::Context, rack: &egui::Response, actions: &mut Vec<Action>) {
     if !egui::DragAndDrop::has_payload_of_type::<BrowserItem>(ctx) {
         return;
     }
     let over = ctx.pointer_latest_pos().is_some_and(|p| rack.rect.contains(p) && ctx.layer_id_at(p) == Some(rack.layer_id));
-    if !over {
+    if !over || SWAP_HOVER.with(std::cell::Cell::get) {
         return;
     }
     ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("beat_rack_drop"))).rect_stroke(
@@ -2541,13 +3030,52 @@ fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// Semitones of a scale kind above its root (1 major, 2 minor).
+/// Scales for the piano roll: (name, semitones above the root). Index 0 is off; 1 major and 2
+/// minor keep their old numbers.
+const SCALES: &[(&str, &[u8])] = &[
+    ("Off", &[]),
+    ("Major", &[0, 2, 4, 5, 7, 9, 11]),
+    ("Minor", &[0, 2, 3, 5, 7, 8, 10]),
+    ("Harmonic minor", &[0, 2, 3, 5, 7, 8, 11]),
+    ("Melodic minor", &[0, 2, 3, 5, 7, 9, 11]),
+    ("Major pentatonic", &[0, 2, 4, 7, 9]),
+    ("Minor pentatonic", &[0, 3, 5, 7, 10]),
+    ("Blues", &[0, 3, 5, 6, 7, 10]),
+    ("Dorian", &[0, 2, 3, 5, 7, 9, 10]),
+    ("Phrygian", &[0, 1, 3, 5, 7, 8, 10]),
+    ("Lydian", &[0, 2, 4, 6, 7, 9, 11]),
+    ("Mixolydian", &[0, 2, 4, 5, 7, 9, 10]),
+    ("Locrian", &[0, 1, 3, 5, 6, 8, 10]),
+    ("Phrygian dominant", &[0, 1, 4, 5, 7, 8, 10]),
+    ("Hungarian minor", &[0, 2, 3, 6, 7, 8, 11]),
+    ("Neapolitan minor", &[0, 1, 3, 5, 7, 8, 11]),
+    ("Romanian minor", &[0, 2, 3, 6, 7, 9, 10]),
+    ("Arabic (double harmonic)", &[0, 1, 4, 5, 7, 8, 11]),
+    ("Persian", &[0, 1, 4, 5, 6, 8, 11]),
+    ("Egyptian", &[0, 2, 5, 7, 10]),
+    ("Hirajoshi", &[0, 2, 3, 7, 8]),
+    ("Japanese (Insen)", &[0, 1, 5, 7, 10]),
+    ("Iwato", &[0, 1, 5, 6, 10]),
+    ("Bebop major", &[0, 2, 4, 5, 7, 8, 9, 11]),
+    ("Bebop dominant", &[0, 2, 4, 5, 7, 9, 10, 11]),
+    ("Whole tone", &[0, 2, 4, 6, 8, 10]),
+    ("Diminished", &[0, 2, 3, 5, 6, 8, 9, 11]),
+    ("Enigmatic", &[0, 1, 4, 6, 8, 10, 11]),
+    ("Prometheus", &[0, 2, 4, 6, 9, 10]),
+    ("Chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+];
+
+/// Semitones of a scale kind above its root.
 fn scale_steps(kind: u8) -> &'static [u8] {
-    match kind {
-        1 => &[0, 2, 4, 5, 7, 9, 11],
-        2 => &[0, 2, 3, 5, 7, 8, 10],
-        _ => &[],
+    SCALES.get(usize::from(kind)).map_or(&[], |s| s.1)
+}
+
+/// The nearest key in the scale (the lower one on a tie); any key when the scale is off.
+fn snap_to_scale(key: u8, scale: (u8, u8)) -> u8 {
+    if scale.1 == 0 {
+        return key;
     }
+    (0..12u8).flat_map(|d| [key.checked_sub(d), key.checked_add(d)]).flatten().find(|k| *k <= 127 && in_scale(*k, scale)).unwrap_or(key)
 }
 
 fn in_scale(key: u8, scale: (u8, u8)) -> bool {
@@ -2556,10 +3084,9 @@ fn in_scale(key: u8, scale: (u8, u8)) -> bool {
 }
 
 fn scale_name(s: (u8, u8)) -> String {
-    match s.1 {
-        0 => "Off".to_string(),
-        1 => format!("{} major", NOTE_NAMES[usize::from(s.0 % 12)]),
-        _ => format!("{} minor", NOTE_NAMES[usize::from(s.0 % 12)]),
+    match SCALES.get(usize::from(s.1)) {
+        None | Some(("Off", _)) => "Off".to_string(),
+        Some((name, _)) => format!("{} {}", NOTE_NAMES[usize::from(s.0 % 12)], name.to_lowercase()),
     }
 }
 
@@ -2620,6 +3147,13 @@ fn piano_roll(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &
     let area = ui.max_rect();
     ui.ctx().data_mut(|d| d.insert_temp(piano_rect_id(), area));
     instrument_bar(ui, b, &p, &c, view);
+    // Up in the corner, like a window's maximize button.
+    let full = app.ui.piano_full;
+    let tip = if full { "Back to a floating window (remembered next time)" } else { "Fill the window (remembered next time)" };
+    let corner = Rect::from_min_size(pos2(area.right() - 132.0, area.top()), vec2(132.0, 22.0));
+    if ui.put(corner, egui::Button::new(if full { "Exit full screen" } else { "Full screen" })).on_hover_text(tip).clicked() {
+        actions.push(Action::PianoFull(!full));
+    }
     ui.add_space(4.0);
     piano_toolbar(ui, view);
     if matches!(c.sound, Sound::Bass808) {
@@ -2628,7 +3162,7 @@ fn piano_roll(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &
     ui.add_space(4.0);
     roll_hint(ui, view);
     ui.add_space(4.0);
-    let tick = pattern_tick(app, b, &p);
+    let tick = playhead_tick(app, b, &p);
     piano_grid(ui, b, &p, &c, tick, view, actions);
 }
 
@@ -2699,23 +3233,35 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             .response
             .labelled_by(len_label.id);
         let scale_label = ui.label(egui::RichText::new("Scale").color(pal().dim));
-        egui::ComboBox::from_id_salt("pr_scale")
-            .selected_text(scale_name(view.scale))
-            .width(90.0)
+        egui::ComboBox::from_id_salt("pr_scale_root")
+            .selected_text(NOTE_NAMES[usize::from(view.scale.0 % 12)])
+            .width(44.0)
             .show_ui(ui, |ui| {
-                if ui.selectable_label(view.scale.1 == 0, "Off").clicked() {
-                    view.scale = (view.scale.0, 0);
-                }
-                for kind in [1u8, 2] {
-                    for root in 0..12u8 {
-                        if ui.selectable_label(view.scale == (root, kind), scale_name((root, kind))).clicked() {
-                            view.scale = (root, kind);
-                        }
+                for root in 0..12u8 {
+                    if ui.selectable_label(view.scale.0 == root, NOTE_NAMES[usize::from(root)]).clicked() {
+                        view.scale.0 = root;
                     }
                 }
             })
             .response
-            .labelled_by(scale_label.id);
+            .labelled_by(scale_label.id)
+            .on_hover_text("Root note");
+        egui::ComboBox::from_id_salt("pr_scale")
+            .selected_text(SCALES.get(usize::from(view.scale.1)).map_or("Off", |s| s.0))
+            .width(130.0)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                for (kind, (name, _)) in SCALES.iter().enumerate() {
+                    let kind = kind as u8;
+                    if ui.selectable_label(view.scale.1 == kind, *name).clicked() {
+                        view.scale.1 = kind;
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Scale: its notes are tinted in the grid");
+        ui.add_enabled(view.scale.1 != 0, egui::Checkbox::new(&mut view.snap_scale, "Snap to scale"))
+            .on_hover_text("Notes you draw land on the nearest note of the scale");
         let chord_label = ui.label(egui::RichText::new("Chord stamp").color(pal().dim));
         egui::ComboBox::from_id_salt("pr_chord")
             .selected_text(CHORDS[usize::from(view.chord).min(CHORDS.len() - 1)].0)
@@ -2797,6 +3343,54 @@ fn dragged_note(n: PNote, resize: bool, tick: i64, key: i32, grab_t: i64, grab_k
     } else {
         let start = snap(tick - grab_t).max(0);
         PNote { start: u32::try_from(start).unwrap_or(n.start), key: (key - grab_k).clamp(0, 127) as u8, ..n }
+    }
+}
+
+/// How a drag changed a note: (start, key, length).
+fn note_delta(from: PNote, to: PNote) -> (i64, i32, i64) {
+    (i64::from(to.start) - i64::from(from.start), i32::from(to.key) - i32::from(from.key), i64::from(to.len) - i64::from(from.len))
+}
+
+/// `n` moved and stretched by `d` (see [`note_delta`]), kept on the grid.
+fn shift_note(n: PNote, (dt, dk, dl): (i64, i32, i64)) -> PNote {
+    PNote {
+        start: u32::try_from((i64::from(n.start) + dt).max(0)).unwrap_or(n.start),
+        key: (i32::from(n.key) + dk).clamp(0, 127) as u8,
+        len: u32::try_from((i64::from(n.len) + dl).max(1)).unwrap_or(n.len),
+        ..n
+    }
+}
+
+/// The piano roll's keys: Ctrl+A selects every note, Delete removes the selection, Escape
+/// lets go of it. A selection is dropped when the notes change under it.
+fn roll_keys(ui: &Ui, view: &mut View, notes: &[PNote], (pid, cid): (u64, u64), actions: &mut Vec<Action>) {
+    if view.pr_sel_for != (cid, notes.len()) {
+        view.pr_sel.clear();
+        view.pr_sel_for = (cid, notes.len());
+    }
+    if ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+        view.pr_sel = (0..notes.len()).collect();
+    }
+    if view.pr_sel.is_empty() {
+        return;
+    }
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        view.pr_sel.clear();
+    } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+    {
+        let mut gone = std::mem::take(&mut view.pr_sel);
+        gone.sort_unstable();
+        actions.push(Action::Edit(
+            "Delete Notes",
+            Box::new(move |b| {
+                for &i in gone.iter().rev() {
+                    b.remove_note(pid, cid, i);
+                }
+            }),
+        ));
     }
 }
 
@@ -2947,15 +3541,18 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
     let tick_px = sw / beat::STEP_TICKS as f32;
     let len = if view.note_len == 0 { beat::STEP_TICKS as u32 } else { view.note_len };
     // Ctrl+wheel zooms in and out of time while the pointer is over the roll.
-    let zoom = ui.ctx().input(|i| if i.modifiers.command { i.smooth_scroll_delta.y } else { 0.0 });
-    if zoom != 0.0 && ui.ui_contains_pointer() {
-        view.pr_step_w = (sw * (1.0 + zoom / 400.0)).clamp(16.0, 140.0);
+    let zoom = wheel_zoom(ui);
+    if zoom != 1.0 {
+        view.pr_step_w = (sw * zoom).clamp(16.0, 140.0);
     }
+    roll_keys(ui, view, &notes, (pid, cid), actions);
+    let sel = view.pr_sel.clone();
     let grid_h = (ui.available_height() - PR_VEL_H - 6.0).max(140.0);
     let mut hover_key = None;
     let mut content_left = ui.max_rect().left();
     egui::ScrollArea::both().id_salt("pr_scroll").max_height(grid_h).auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+        middle_pan(ui);
         content_left = rect.left();
         // Start scrolled to the middle of the keyboard (around C4).
         let first = egui::Id::unique(("pr_scrolled", cid));
@@ -2994,15 +3591,27 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
         let in_grid = |pos: Pos2| rect.contains(pos) && clip.contains(pos) && pos.x > keys_right && pos.y > ruler_bottom;
         let mut hovered: Option<(usize, bool)> = None;
         let mut note_rects: Vec<Rect> = Vec::with_capacity(notes.len());
+        // Dragging a selected note takes the whole selection with it.
+        let dragged = match (view.note_drag, pointer) {
+            (Some((di, resize, grab_t, grab_k)), Some(pos)) => {
+                notes.get(di).map(|n| (di, *n, dragged_note(*n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k)))
+            }
+            _ => None,
+        };
+        let group = dragged.filter(|(di, _, _)| sel.contains(di)).map(|(_, from, to)| note_delta(from, to));
         for (i, n) in notes.iter().enumerate() {
-            let shown = match (view.note_drag, pointer) {
-                (Some((di, resize, grab_t, grab_k)), Some(pos)) if di == i => dragged_note(*n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k),
+            let shown = match (dragged, group) {
+                (_, Some(d)) if sel.contains(&i) => shift_note(*n, d),
+                (Some((di, _, to)), _) if di == i => to,
                 _ => *n,
             };
             let r = Rect::from_min_size(pos2(x_of(i64::from(shown.start)), y_of(shown.key)), vec2(shown.len as f32 * tick_px, kh))
                 .shrink2(vec2(0.5, 1.0));
             note_rects.push(r);
             draw_roll_note(&painter, r, color, shown);
+            if sel.contains(&i) {
+                painter.rect_stroke(r.expand(1.0), CornerRadius::same(4), Stroke::new(2.0, pal().text), StrokeKind::Outside);
+            }
             if let Some(pos) = pointer
                 && r.contains(pos)
                 && in_grid(pos)
@@ -3031,6 +3640,22 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
             painter.line_segment([pos2(x, grid_top), pos2(x, rect.bottom())], Stroke::new(1.5, pal().play));
         }
         roll_overlays(&painter, rect, keys_x, ruler_y, (first, last), pattern_end, (kh, sw), view.scale);
+        // Click or drag along the ruler: the playhead goes there.
+        let origin = ui.ctx().input(|i| i.pointer.press_origin());
+        if (resp.clicked() || resp.dragged_by(egui::PointerButton::Primary))
+            && origin.is_some_and(|o| o.y < ruler_bottom && o.x > keys_right)
+            && let Some(pos) = pointer
+        {
+            let tick = (to_tick(pos.x).max(0) / beat::STEP_TICKS) * beat::STEP_TICKS;
+            // In Song mode, inside this pattern's first clip.
+            let base = if b.song_mode {
+                b.placements.iter().filter(|pl| pl.pattern == pid).map(|pl| i64::from(pl.bar) * i64::from(beat::BAR_TICKS)).min().unwrap_or(0)
+            } else {
+                0
+            };
+            actions.push(Action::LocateTick(base + tick));
+        }
+        let in_ruler = origin.is_some_and(|o| o.y < ruler_bottom);
         // Interaction.
         if let Some((_, edge)) = hovered {
             ui.ctx().set_cursor_icon(match view.pr_tool {
@@ -3040,71 +3665,39 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
             });
         }
         let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
-        match view.pr_tool {
-            TOOL_PAINT => {
-                // Every cell the pointer passes over gets a note, at the note length.
-                if (resp.clicked() || (resp.dragged() && primary_down))
-                    && let Some(pos) = pointer.filter(|p| in_grid(*p))
-                {
-                    let step = i64::from(len.max(1));
-                    let start = u32::try_from((to_tick(pos.x).max(0) / step) * step).unwrap_or(0);
-                    let key = to_key(pos.y) as u8;
-                    let taken = notes.iter().any(|n| n.key == key && n.start <= start && start < n.start + n.len);
-                    if !taken {
-                        actions.push(Action::Stroke(
-                            "Paint Notes",
-                            Box::new(move |b| {
-                                b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide: false });
-                            }),
-                        ));
+        let g = RollGeom { rect, clip, kh, tick_px, keys_right, ruler_bottom };
+        let ctrl = ui.ctx().input(|i| i.modifiers.command);
+        if (ctrl || view.pr_box.is_some()) && !in_ruler {
+            select_tool(ui, &resp, &painter, &g, &note_rects, hovered, view);
+        } else {
+            match view.pr_tool {
+                TOOL_PAINT => {
+                    // Every cell the pointer passes over gets a note, at the note length.
+                    if (resp.clicked() || (resp.dragged() && primary_down))
+                        && let Some(pos) = pointer.filter(|p| in_grid(*p))
+                    {
+                        let step = i64::from(len.max(1));
+                        let start = u32::try_from((to_tick(pos.x).max(0) / step) * step).unwrap_or(0);
+                        let key = if view.snap_scale { snap_to_scale(to_key(pos.y) as u8, view.scale) } else { to_key(pos.y) as u8 };
+                        let taken = notes.iter().any(|n| n.key == key && n.start <= start && start < n.start + n.len);
+                        if !taken {
+                            actions.push(Action::Stroke(
+                                "Paint Notes",
+                                Box::new(move |b| {
+                                    b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide: false });
+                                }),
+                            ));
+                        }
                     }
                 }
-            }
-            TOOL_DELETE => {
-                if (resp.clicked() || (resp.dragged() && primary_down))
-                    && let Some((i, _)) = hovered
-                {
-                    actions.push(Action::Stroke("Delete Notes", Box::new(move |b| b.remove_note(pid, cid, i))));
-                }
-            }
-            _ => {
-                // A drag is aimed where the button went down, not where the pointer is by the
-                // time the drag is recognised.
-                let origin = ui.ctx().input(|i| i.pointer.press_origin());
-                if resp.drag_started()
-                    && let Some(pos) = origin
-                    && let Some(i) = note_rects.iter().position(|r| r.contains(pos))
-                    && let Some(n) = notes.get(i)
-                {
-                    let edge = pos.x > note_rects[i].right() - 6.0;
-                    view.note_drag = Some((i, edge, to_tick(pos.x) - i64::from(n.start), to_key(pos.y) - i32::from(n.key)));
-                }
-                if resp.drag_stopped()
-                    && let (Some((i, resize, grab_t, grab_k)), Some(pos)) = (view.note_drag.take(), pointer)
-                    && let Some(n) = notes.get(i).copied()
-                {
-                    let new = dragged_note(n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k);
-                    if new != n {
-                        view.note_len = new.len;
-                        actions.push(Action::Edit(if resize { "Note Length" } else { "Move Note" }, Box::new(move |b| b.set_note(pid, cid, i, new))));
+                TOOL_DELETE => {
+                    if (resp.clicked() || (resp.dragged() && primary_down))
+                        && let Some((i, _)) = hovered
+                    {
+                        actions.push(Action::Stroke("Delete Notes", Box::new(move |b| b.remove_note(pid, cid, i))));
                     }
                 }
-                if resp.clicked()
-                    && hovered.is_none()
-                    && let Some(pos) = pointer.filter(|p| in_grid(*p))
-                {
-                    let start = u32::try_from(snap(to_tick(pos.x)).max(0)).unwrap_or(0);
-                    let slide = view.slide && matches!(c.sound, Sound::Bass808);
-                    let keys = chord_keys(to_key(pos.y) as u8, if slide { 0 } else { view.chord });
-                    actions.push(Action::Edit(
-                        "Draw Note",
-                        Box::new(move |b| {
-                            for key in keys {
-                                b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide });
-                            }
-                        }),
-                    ));
-                }
+                _ => draw_tool(ui, &resp, &g, &notes, &note_rects, hovered, in_ruler, c, (pid, cid), len, view, actions),
             }
         }
         if resp.secondary_clicked()
@@ -3121,6 +3714,160 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
     });
     view.pr_hover_key = hover_key;
     velocity_lane(ui, &notes, (pid, cid), content_left, tick_px, actions);
+}
+
+/// The piano roll grid's geometry, for turning pointer positions into ticks and keys.
+struct RollGeom {
+    rect: Rect,
+    clip: Rect,
+    kh: f32,
+    tick_px: f32,
+    keys_right: f32,
+    ruler_bottom: f32,
+}
+
+impl RollGeom {
+    fn to_tick(&self, x: f32) -> i64 {
+        ((x - self.rect.left() - PR_KEYS_W) / self.tick_px) as i64
+    }
+
+    fn to_key(&self, y: f32) -> i32 {
+        (i32::from(PR_TOP_KEY) - ((y - self.rect.top() - PR_RULER_H) / self.kh).floor() as i32).clamp(i32::from(PR_BOTTOM_KEY), i32::from(PR_TOP_KEY))
+    }
+
+    fn in_grid(&self, pos: Pos2) -> bool {
+        self.rect.contains(pos) && self.clip.contains(pos) && pos.x > self.keys_right && pos.y > self.ruler_bottom
+    }
+}
+
+/// With Ctrl held, any tool selects: Ctrl+click picks notes out one by one, and Ctrl+drag draws
+/// a box that adds every note it touches to the selection.
+fn select_tool(
+    ui: &Ui,
+    resp: &egui::Response,
+    painter: &egui::Painter,
+    g: &RollGeom,
+    note_rects: &[Rect],
+    hovered: Option<(usize, bool)>,
+    view: &mut View,
+) {
+    let (origin, pointer, down) = ui.ctx().input(|i| (i.pointer.press_origin(), i.pointer.interact_pos(), i.pointer.primary_down()));
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && let Some(o) = origin.filter(|o| g.in_grid(*o))
+    {
+        view.pr_box = Some(o);
+    }
+    if let (Some(o), Some(p)) = (view.pr_box, pointer) {
+        let r = Rect::from_two_pos(o, p);
+        if down {
+            painter.rect_filled(r, CornerRadius::same(2), pal().accent.gamma_multiply(0.12));
+            painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, pal().accent), StrokeKind::Inside);
+        } else {
+            for (i, nr) in note_rects.iter().enumerate() {
+                if nr.intersects(r) && !view.pr_sel.contains(&i) {
+                    view.pr_sel.push(i);
+                }
+            }
+            view.pr_box = None;
+        }
+    } else if !down {
+        view.pr_box = None;
+    }
+    if resp.clicked()
+        && let Some((i, _)) = hovered
+    {
+        if let Some(at) = view.pr_sel.iter().position(|&j| j == i) {
+            view.pr_sel.remove(at);
+        } else {
+            view.pr_sel.push(i);
+        }
+    }
+}
+
+/// The Draw tool: click to place notes (or a chord), drag a note to move it (with the rest of
+/// the selection) or its right edge to lengthen it, Ctrl+click to pick notes out.
+#[allow(clippy::too_many_arguments)]
+fn draw_tool(
+    ui: &Ui,
+    resp: &egui::Response,
+    g: &RollGeom,
+    notes: &[PNote],
+    note_rects: &[Rect],
+    hovered: Option<(usize, bool)>,
+    in_ruler: bool,
+    c: &Channel,
+    (pid, cid): (u64, u64),
+    len: u32,
+    view: &mut View,
+    actions: &mut Vec<Action>,
+) {
+    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+    let sel = view.pr_sel.clone();
+    // A drag is aimed where the button went down, not where the pointer is by the
+    // time the drag is recognised.
+    let origin = ui.ctx().input(|i| i.pointer.press_origin());
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && !in_ruler
+        && let Some(pos) = origin
+        && let Some(i) = note_rects.iter().position(|r| r.contains(pos))
+        && let Some(n) = notes.get(i)
+    {
+        let edge = pos.x > note_rects[i].right() - 6.0;
+        view.note_drag = Some((i, edge, g.to_tick(pos.x) - i64::from(n.start), g.to_key(pos.y) - i32::from(n.key)));
+    }
+    if resp.drag_stopped()
+        && let (Some((i, resize, grab_t, grab_k)), Some(pos)) = (view.note_drag.take(), pointer)
+        && let Some(n) = notes.get(i).copied()
+    {
+        let new = dragged_note(n, resize, g.to_tick(pos.x), g.to_key(pos.y), grab_t, grab_k);
+        if new != n && sel.contains(&i) {
+            let d = note_delta(n, new);
+            let moved: Vec<(usize, PNote)> = sel.iter().filter_map(|&j| notes.get(j).map(|m| (j, shift_note(*m, d)))).collect();
+            actions.push(Action::Edit(
+                if resize { "Notes Length" } else { "Move Notes" },
+                Box::new(move |b| {
+                    for (j, m) in moved {
+                        b.set_note(pid, cid, j, m);
+                    }
+                }),
+            ));
+        } else if new != n {
+            view.note_len = new.len;
+            actions.push(Action::Edit(if resize { "Note Length" } else { "Move Note" }, Box::new(move |b| b.set_note(pid, cid, i, new))));
+        }
+    }
+    let ctrl = ui.ctx().input(|i| i.modifiers.command);
+    if resp.clicked()
+        && let Some((i, _)) = hovered
+    {
+        // Ctrl+click picks notes out one by one.
+        if ctrl {
+            if let Some(at) = view.pr_sel.iter().position(|&j| j == i) {
+                view.pr_sel.remove(at);
+            } else {
+                view.pr_sel.push(i);
+            }
+        }
+    } else if resp.clicked() && !view.pr_sel.is_empty() && pointer.is_some_and(|p| g.in_grid(p)) {
+        // With notes selected, a click on empty grid lets go of them first.
+        view.pr_sel.clear();
+    } else if resp.clicked()
+        && hovered.is_none()
+        && let Some(pos) = pointer.filter(|p| g.in_grid(*p))
+    {
+        let start = u32::try_from((g.to_tick(pos.x) / beat::STEP_TICKS) * beat::STEP_TICKS.max(0)).unwrap_or(0);
+        let slide = view.slide && matches!(c.sound, Sound::Bass808);
+        let key = if view.snap_scale { snap_to_scale(g.to_key(pos.y) as u8, view.scale) } else { g.to_key(pos.y) as u8 };
+        let keys = chord_keys(key, if slide { 0 } else { view.chord });
+        actions.push(Action::Edit(
+            "Draw Note",
+            Box::new(move |b| {
+                for key in keys {
+                    b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide });
+                }
+            }),
+        ));
+    }
 }
 
 /// Where the velocity lane was drawn last frame (for tests and tools).

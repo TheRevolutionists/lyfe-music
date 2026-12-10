@@ -633,6 +633,14 @@ fn bar_start(s: &Session, bar: u32) -> Samples {
     s.tempo.samples_at_bar_beat(BarBeat { bar: i64::from(bar) + 1, beat: 1, tick: 0 }, s.sample_rate)
 }
 
+/// Where song tick `tick` (in [`STEP_TICKS`] units, from the start of bar 1) falls on the timeline.
+pub fn tick_position(s: &Session, tick: i64) -> Samples {
+    let tick = tick.max(0);
+    let bar = tick / i64::from(BAR_TICKS);
+    let in_bar = tick % i64::from(BAR_TICKS);
+    s.tempo.samples_at_bar_beat(BarBeat { bar: bar + 1, beat: in_bar / TICKS_PER_QUARTER + 1, tick: in_bar % TICKS_PER_QUARTER }, s.sample_rate)
+}
+
 /// The timeline range of `bars` bars from `bar`.
 pub fn bar_range(s: &Session, bar: u32, bars: u32) -> Range {
     Range::new(bar_start(s, bar), bar_start(s, bar + bars))
