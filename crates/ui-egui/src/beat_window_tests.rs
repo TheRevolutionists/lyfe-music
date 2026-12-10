@@ -355,6 +355,62 @@ fn the_browser_lists_the_recorded_instruments_by_name() {
     }
 }
 
+/// Opens the piano roll on the first pitched channel with one note at the pattern's start.
+fn piano_with_a_note(h: &mut Harness<'_, SoundApp>, vel: u8) -> u64 {
+    close_rack(h);
+    let b = beat(h);
+    let (pattern, bass) = (b.current, b.channels.iter().find(|c| c.sound.pitched()).unwrap().id);
+    apply(
+        h.state_mut(),
+        vec![Action::Edit(
+            "Note",
+            Box::new(move |b| {
+                b.add_note(pattern, bass, PNote { start: 0, len: 480, key: 60, vel, slide: false });
+            }),
+        )],
+    );
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.piano = Some(bass);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(4);
+    bass
+}
+
+#[test]
+fn the_velocity_lane_sets_how_hard_a_note_plays() {
+    let mut h = harness();
+    let bass = piano_with_a_note(&mut h, 40);
+    let lane = h.ctx.data(|d| d.get_temp::<Rect>(velocity_rect_id())).expect("velocity lane drawn");
+    // The note starts at the grid's left edge: click its stem near the top.
+    press(&mut h, pos2(lane.left() + PR_KEYS_W + 6.0, lane.top() + 12.0), egui::PointerButton::Primary);
+    let b = beat(&h);
+    let vel = b.pattern(b.current).unwrap().notes[&bass][0].vel;
+    assert!(vel > 110, "velocity is now {vel}");
+    assert!(h.state().engine.can_undo(), "the change can be undone");
+}
+
+#[test]
+fn the_piano_roll_names_the_chord_a_click_will_place() {
+    assert_eq!(chord_keys(60, 2), vec![60, 63, 67], "minor: root, +3, +7");
+    assert_eq!(chord_keys(60, 5), vec![60, 67, 72], "power chord: root, fifth, octave");
+    assert_eq!(note_name(63), "D#4");
+    let mut h = harness();
+    piano_with_a_note(&mut h, 100);
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.chord = 1;
+        v.scale = (0, 1);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("C major: C · D · E · F · G · A · B").is_some(), "the scale's notes are spelled out");
+    assert!(h.query_by_label_contains("C4 · E4 · G4").is_some(), "the chord's notes are named");
+    // The instrument can be switched from the piano roll itself.
+    assert!(h.query_by_label("Instrument").is_some());
+}
+
 /// Renders the window to PNGs in `LYFE_SHOTS` (a folder) for a look at the design, in every
 /// theme and with the piano roll open:
 /// `LYFE_SHOTS=dir cargo test -p soundcraft-ui-egui --lib beat_window::tests::shots -- --ignored`
@@ -397,8 +453,13 @@ fn shots() {
         let mut v: View = d.get_temp(view_id()).unwrap();
         v.piano = Some(bass);
         v.hide_rack = true;
+        v.scale = (3, 2);
+        v.chord = 2;
         d.insert_temp(view_id(), v);
     });
+    h.run_steps(4);
+    let area = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).unwrap();
+    h.hover_at(area.center() + vec2(120.0, 40.0));
     h.run_steps(4);
     h.render().unwrap().save(dir.join("beat-piano.png")).unwrap();
 }

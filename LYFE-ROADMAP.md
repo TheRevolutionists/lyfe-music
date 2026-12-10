@@ -58,6 +58,15 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## A piano roll you can see, in 0.28
+
+- Bigger notes by default (20 pt rows, 40 pt steps) with Zoom and Rows buttons and Ctrl+wheel zoom.
+- Switch the instrument from the top of the piano roll: the ones with notes in this pattern first, then all of them.
+- A velocity lane under the grid: click or drag a note's stem to set how hard it plays (a chord moves together).
+- Draw, Paint (drag to lay a run of notes) and Delete (click or drag over notes) tools.
+- A quiet hint line spells out the chosen scale's notes and names the notes a chord stamp will place; outlines show them under the pointer before you click. Scale keys are tinted on the keyboard too.
+- The playlist's track names and bar ruler stay pinned while you scroll; tracks in use get a dot.
+
 ## One workspace, FL-style, in 0.27
 
 - Lyfe Music is only the pattern workspace now: the Studio (Edit) and full Mix windows are never

@@ -229,6 +229,13 @@ struct View {
     /// Piano roll: chord stamp (0 single note, 1 major, 2 minor, 3 seventh).
     chord: u8,
     slide: bool,
+    /// Piano roll zoom: row height and step width in points (0 = default).
+    pr_key_h: f32,
+    pr_step_w: f32,
+    /// Piano roll tool: draw, paint or delete.
+    pr_tool: u8,
+    /// The key under the pointer in the piano roll last frame (for the chord hint).
+    pr_hover_key: Option<u8>,
     browser: samples::Browser,
     /// Panels the user closed with the top-bar toggles.
     hide_browser: bool,
@@ -1945,8 +1952,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                 }
             }
         }
-        // Bar grid and ruler.
-        painter.rect_filled(Rect::from_min_size(rect.min, vec2(width, RULER_H)), 0.0, pal().panel);
+        // Bar lines.
         for bar in 0..=bars {
             let x = x_of(bar as f32);
             let strong = bar % 4 == 0;
@@ -1954,24 +1960,12 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                 [pos2(x, rect.top() + RULER_H), pos2(x, rect.bottom())],
                 Stroke::new(1.0, if strong { pal().line } else { pal().line.gamma_multiply(0.5) }),
             );
-            if bar < bars {
-                painter.text(
-                    pos2(x + 4.0, rect.top() + RULER_H / 2.0),
-                    Align2::LEFT_CENTER,
-                    format!("{}", bar + 1),
-                    FontId::proportional(11.0),
-                    if strong { pal().text } else { pal().dim },
-                );
-            }
         }
-        // Track headers.
-        for l in 0..lanes {
-            let head = Rect::from_min_size(pos2(rect.left(), lane_top(f32::from(l))), vec2(LANE_HEAD_W, LANE_H));
-            painter.rect_filled(head, 0.0, pal().card);
-            painter.rect_filled(Rect::from_min_size(head.right_top() - vec2(1.0, 0.0), vec2(1.0, LANE_H)), 0.0, pal().line);
-            painter.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, pal().line));
-            painter.text(head.left_top() + vec2(8.0, 7.0), Align2::LEFT_TOP, format!("Track {}", l + 1), FontId::proportional(12.0), pal().dim);
-        }
+        // The track names and the bar ruler stay put while the song scrolls under them.
+        let clip_r = ui.clip_rect();
+        let head_x = rect.left().max(clip_r.left());
+        let ruler_y = rect.top().max(clip_r.top());
+        let over_chrome = |pos: Pos2| pos.x < head_x + LANE_HEAD_W || pos.y < ruler_y + RULER_H;
         // Song length.
         if b.song_bars() > 0 {
             let x = x_of(b.song_bars() as f32);
@@ -1994,7 +1988,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                 _ => (pl.bar as f32, f32::from(pl.lane)),
             };
             let r = Rect::from_min_size(pos2(x_of(bar), lane_top(lane)), vec2(p.bars() as f32 * view.bar_px, LANE_H)).shrink2(vec2(1.0, 3.0));
-            if pointer.is_some_and(|pos| r.contains(pos)) {
+            if pointer.is_some_and(|pos| r.contains(pos) && !over_chrome(pos)) {
                 hovered_clip = Some((pl.id, r, pl.pattern));
             }
             if origin.is_some_and(|pos| r.contains(pos)) {
@@ -2017,6 +2011,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                 ));
             }
         }
+        playlist_chrome(app, &painter, b, (rect, width), (head_x, ruler_y), (bars, lanes), view.bar_px);
         // Interaction.
         let to_cell = |pos: Pos2| {
             let bar = ((pos.x - rect.left() - LANE_HEAD_W) / view.bar_px).floor();
@@ -2054,7 +2049,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             && let Some(pos) = pointer
         {
             // A click in the ruler moves the playhead there.
-            if pos.y < rect.top() + RULER_H && pos.x > rect.left() + LANE_HEAD_W {
+            if pos.y < ruler_y + RULER_H && pos.x > head_x + LANE_HEAD_W {
                 let bar = ((pos.x - rect.left() - LANE_HEAD_W) / view.bar_px).floor().max(0.0) as u32;
                 let at = beat::bar_range(app.engine.session(), bar, 1).start;
                 actions.push(Action::Edit("Song Mode", Box::new(|b| b.song_mode = true)));
@@ -2065,7 +2060,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
                     actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = pattern)));
                 }
                 view.hide_rack = false;
-            } else if pos.x > rect.left() + LANE_HEAD_W {
+            } else if !over_chrome(pos) {
                 let (bar, lane) = to_cell(pos);
                 if bar >= 0.0 && lane >= 0.0 {
                     let (bar, lane, pattern) = (bar as u32, lane as u16, b.current);
@@ -2093,6 +2088,64 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             actions.push(Action::Edit("Remove Clip", Box::new(move |b| b.remove_placement(id))));
         }
     });
+}
+
+/// The playlist's bar ruler and track names, pinned to the top and left of the view.
+#[allow(clippy::too_many_arguments)]
+fn playlist_chrome(
+    app: &SoundApp,
+    painter: &egui::Painter,
+    b: &Beat,
+    (rect, width): (Rect, f32),
+    (head_x, ruler_y): (f32, f32),
+    (bars, lanes): (u32, u16),
+    bar_px: f32,
+) {
+    let x_of = |bar: f32| rect.left() + LANE_HEAD_W + bar * bar_px;
+    let lane_top = |lane: f32| rect.top() + RULER_H + lane * LANE_H;
+    // Ruler and track headers, drawn last so clips pass under them.
+    painter.rect_filled(Rect::from_min_size(pos2(rect.left(), ruler_y), vec2(width, RULER_H)), 0.0, pal().panel);
+    for bar in 0..bars {
+        let x = x_of(bar as f32);
+        let strong = bar % 4 == 0;
+        painter.line_segment([pos2(x, ruler_y + RULER_H * 0.55), pos2(x, ruler_y + RULER_H)], Stroke::new(1.0, pal().line));
+        painter.text(
+            pos2(x + 4.0, ruler_y + RULER_H / 2.0),
+            Align2::LEFT_CENTER,
+            format!("{}", bar + 1),
+            FontId::proportional(11.0),
+            if strong { pal().text } else { pal().dim },
+        );
+    }
+    if b.song_mode {
+        let s = app.engine.session();
+        let bb = s.tempo.bar_beat_at(app.position(), s.sample_rate);
+        let bar_f = (bb.bar - 1) as f32 + ((bb.beat - 1) as f32 + bb.tick as f32 / soundcraft_time::TICKS_PER_QUARTER as f32) / 4.0;
+        let x = x_of(bar_f.max(0.0));
+        painter.add(egui::Shape::convex_polygon(
+            vec![pos2(x - 6.0, ruler_y + RULER_H - 9.0), pos2(x + 6.0, ruler_y + RULER_H - 9.0), pos2(x, ruler_y + RULER_H)],
+            pal().play,
+            Stroke::NONE,
+        ));
+    }
+    for l in 0..lanes {
+        let head = Rect::from_min_size(pos2(head_x, lane_top(f32::from(l))), vec2(LANE_HEAD_W, LANE_H));
+        painter.rect_filled(head, 0.0, pal().card);
+        painter.rect_filled(Rect::from_min_size(head.right_top() - vec2(1.0, 0.0), vec2(1.0, LANE_H)), 0.0, pal().line);
+        painter.line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, pal().line));
+        let used = b.placements.iter().any(|pl| pl.lane == l);
+        painter.text(
+            head.left_top() + vec2(8.0, 7.0),
+            Align2::LEFT_TOP,
+            format!("Track {}", l + 1),
+            FontId::proportional(12.0),
+            if used { pal().text } else { pal().dim },
+        );
+        if used {
+            painter.circle_filled(pos2(head.right() - 10.0, head.bottom() - 10.0), 3.5, pal().play);
+        }
+    }
+    painter.rect_filled(Rect::from_min_size(pos2(head_x, ruler_y), vec2(LANE_HEAD_W, RULER_H)), 0.0, pal().panel);
 }
 
 /// A pattern clip: its colour, name and a dot per step on.
@@ -2282,25 +2335,65 @@ fn claim_sample_drops(app: &mut SoundApp, ctx: &egui::Context, rack: Rect, actio
 // ---------------------------------------------------------------------------------------------
 // Piano roll
 
-const KEY_H: f32 = 14.0;
-const PR_STEP_W: f32 = 26.0;
-const PR_KEYS_W: f32 = 46.0;
-const PR_RULER_H: f32 = 18.0;
+/// Row height and step width of the piano roll at its default zoom: big enough to read and hit.
+const KEY_H_DEFAULT: f32 = 20.0;
+const PR_STEP_W_DEFAULT: f32 = 40.0;
+const PR_KEYS_W: f32 = 58.0;
+const PR_RULER_H: f32 = 20.0;
+/// The velocity lane under the grid.
+const PR_VEL_H: f32 = 104.0;
 const PR_TOP_KEY: u8 = 108;
 const PR_BOTTOM_KEY: u8 = 24;
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/// Piano-roll tools.
+const TOOL_DRAW: u8 = 0;
+const TOOL_PAINT: u8 = 1;
+const TOOL_DELETE: u8 = 2;
+
+/// Chord stamps: (name, semitones above the clicked key, what it sounds like).
+const CHORDS: [(&str, &[u8], &str); 6] = [
+    ("Single note", &[0], "one note per click"),
+    ("Major", &[0, 4, 7], "happy and bright"),
+    ("Minor", &[0, 3, 7], "sad or moody"),
+    ("Seventh", &[0, 4, 7, 10], "bluesy, wants to move on"),
+    ("Minor 7th", &[0, 3, 7, 10], "smooth and jazzy"),
+    ("Power (5th)", &[0, 7, 12], "strong and open"),
+];
+
+fn note_name(key: u8) -> String {
+    format!("{}{}", NOTE_NAMES[usize::from(key % 12)], i32::from(key) / 12 - 1)
+}
+
+/// The piano roll's (row height, step width) at the view's zoom.
+fn roll_zoom(view: &View) -> (f32, f32) {
+    (if view.pr_key_h > 0.0 { view.pr_key_h } else { KEY_H_DEFAULT }, if view.pr_step_w > 0.0 { view.pr_step_w } else { PR_STEP_W_DEFAULT })
+}
 
 fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-fn in_scale(key: u8, scale: (u8, u8)) -> bool {
-    let steps: &[u8] = match scale.1 {
+/// Semitones of a scale kind above its root (1 major, 2 minor).
+fn scale_steps(kind: u8) -> &'static [u8] {
+    match kind {
         1 => &[0, 2, 4, 5, 7, 9, 11],
         2 => &[0, 2, 3, 5, 7, 8, 10],
-        _ => return true,
-    };
-    steps.contains(&((key + 12 - scale.0 % 12) % 12))
+        _ => &[],
+    }
+}
+
+fn in_scale(key: u8, scale: (u8, u8)) -> bool {
+    let steps = scale_steps(scale.1);
+    steps.is_empty() || steps.contains(&((key + 12 - scale.0 % 12) % 12))
+}
+
+fn scale_name(s: (u8, u8)) -> String {
+    match s.1 {
+        0 => "Off".to_string(),
+        1 => format!("{} major", NOTE_NAMES[usize::from(s.0 % 12)]),
+        _ => format!("{} minor", NOTE_NAMES[usize::from(s.0 % 12)]),
+    }
 }
 
 /// A small keyboard button that opens the piano roll of a pitched channel.
@@ -2359,17 +2452,62 @@ fn piano_roll(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &
     let Some((c, p)) = piano_target(b, view) else { return };
     let area = ui.max_rect();
     ui.ctx().data_mut(|d| d.insert_temp(piano_rect_id(), area));
+    instrument_bar(ui, b, &p, &c, view);
+    ui.add_space(4.0);
     piano_toolbar(ui, view);
     if matches!(c.sound, Sound::Bass808) {
         ui.checkbox(&mut view.slide, "Draw slide notes");
     }
     ui.add_space(4.0);
+    roll_hint(ui, view);
+    ui.add_space(4.0);
     let tick = pattern_tick(app, b, &p);
     piano_grid(ui, b, &p, &c, tick, view, actions);
 }
 
-fn piano_toolbar(ui: &mut Ui, view: &mut View) {
+/// The instrument being written for, switchable in place: first those with notes in this
+/// pattern, then every instrument that plays notes.
+fn instrument_bar(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, view: &mut View) {
     ui.horizontal(|ui| {
+        let label = ui.label(egui::RichText::new("Instrument").color(pal().dim));
+        let pitched: Vec<&Channel> = b.channels.iter().filter(|ch| ch.sound.pitched()).collect();
+        let with_notes: Vec<&Channel> = pitched.iter().copied().filter(|ch| p.notes.get(&ch.id).is_some_and(|n| !n.is_empty())).collect();
+        egui::ComboBox::from_id_salt("pr_instrument")
+            .selected_text(egui::RichText::new(&c.name).strong().color(pal().accent2))
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                for (title, list) in [("In this pattern", with_notes), ("All instruments", pitched)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    ui.label(egui::RichText::new(title).small().color(pal().dim));
+                    for ch in list {
+                        if ui.selectable_label(ch.id == c.id, &ch.name).clicked() {
+                            view.piano = Some(ch.id);
+                        }
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id)
+            .on_hover_text("Switch which instrument you're writing notes for");
+        let bars = p.bars();
+        ui.label(egui::RichText::new(format!("{}  ·  {bars} bar{}", p.name, if bars == 1 { "" } else { "s" })).color(pal().dim));
+    });
+}
+
+fn piano_toolbar(ui: &mut Ui, view: &mut View) {
+    ui.horizontal_wrapped(|ui| {
+        for (tool, name, tip) in [
+            (TOOL_DRAW, "Draw", "Click to place notes · drag a note to move it · drag its right edge to lengthen it"),
+            (TOOL_PAINT, "Paint", "Drag across the grid to paint a run of notes"),
+            (TOOL_DELETE, "Delete", "Click or drag over notes to remove them"),
+        ] {
+            if pill(ui, name, view.pr_tool == tool, pal().accent).on_hover_text(tip).clicked() {
+                view.pr_tool = tool;
+            }
+        }
+        divider(ui);
         let len_label = ui.label(egui::RichText::new("Note length").color(pal().dim));
         let len = if view.note_len == 0 { beat::STEP_TICKS as u32 } else { view.note_len };
         let label = |t: u32| match t / beat::STEP_TICKS as u32 {
@@ -2382,7 +2520,7 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
         };
         egui::ComboBox::from_id_salt("pr_len")
             .selected_text(label(len))
-            .width(80.0)
+            .width(70.0)
             .show_ui(ui, |ui| {
                 for n in [1u32, 2, 4, 8, 16] {
                     let t = n * beat::STEP_TICKS as u32;
@@ -2393,16 +2531,10 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             })
             .response
             .labelled_by(len_label.id);
-        ui.add_space(10.0);
         let scale_label = ui.label(egui::RichText::new("Scale").color(pal().dim));
-        let scale_name = |s: (u8, u8)| match s.1 {
-            0 => "Off".to_string(),
-            1 => format!("{} major", NOTE_NAMES[usize::from(s.0 % 12)]),
-            _ => format!("{} minor", NOTE_NAMES[usize::from(s.0 % 12)]),
-        };
         egui::ComboBox::from_id_salt("pr_scale")
             .selected_text(scale_name(view.scale))
-            .width(100.0)
+            .width(90.0)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(view.scale.1 == 0, "Off").clicked() {
                     view.scale = (view.scale.0, 0);
@@ -2417,34 +2549,77 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             })
             .response
             .labelled_by(scale_label.id);
-        ui.add_space(10.0);
         let chord_label = ui.label(egui::RichText::new("Chord stamp").color(pal().dim));
-        let chords = ["Single note", "Major", "Minor", "Seventh"];
         egui::ComboBox::from_id_salt("pr_chord")
-            .selected_text(chords[usize::from(view.chord.min(3))])
+            .selected_text(CHORDS[usize::from(view.chord).min(CHORDS.len() - 1)].0)
             .width(100.0)
             .show_ui(ui, |ui| {
-                for (i, name) in chords.iter().enumerate() {
-                    if ui.selectable_label(usize::from(view.chord) == i, *name).clicked() {
+                for (i, (name, _, about)) in CHORDS.iter().enumerate() {
+                    if ui.selectable_label(usize::from(view.chord) == i, *name).on_hover_text(*about).clicked() {
                         view.chord = i as u8;
                     }
                 }
             })
             .response
             .labelled_by(chord_label.id);
-        ui.add_space(10.0);
-        ui.label(egui::RichText::new("Click: draw · Drag: move · Drag right edge: length · Right-click: delete").color(pal().dim).small());
+        divider(ui);
+        let (kh, sw) = roll_zoom(view);
+        ui.label(egui::RichText::new("Zoom").color(pal().dim));
+        if ui.small_button("\u{2212}").on_hover_text("Zoom out (Ctrl+wheel)").clicked() {
+            view.pr_step_w = (sw / 1.25).max(16.0);
+        }
+        if ui.small_button("+").on_hover_text("Zoom in (Ctrl+wheel)").clicked() {
+            view.pr_step_w = (sw * 1.25).min(140.0);
+        }
+        ui.label(egui::RichText::new("Rows").color(pal().dim));
+        if ui.small_button("\u{2212}").on_hover_text("Shorter rows: see more keys").clicked() {
+            view.pr_key_h = (kh - 3.0).max(12.0);
+        }
+        if ui.small_button("+").on_hover_text("Taller rows: bigger notes").clicked() {
+            view.pr_key_h = (kh + 3.0).min(36.0);
+        }
+    });
+}
+
+/// A quiet line under the toolbar that explains the scale and chord choices in plain words, and
+/// names the notes a click will place. Not interactive.
+fn roll_hint(ui: &mut Ui, view: &View) {
+    let mut lines: Vec<String> = Vec::new();
+    if view.scale.1 != 0 {
+        let names: Vec<&str> = scale_steps(view.scale.1).iter().map(|s| NOTE_NAMES[usize::from((view.scale.0 + s) % 12)]).collect();
+        lines.push(format!(
+            "{}: {}  \u{2014}  the tinted rows (and keys) are in this key, so notes there sound good together.",
+            scale_name(view.scale),
+            names.join(" \u{00B7} ")
+        ));
+    }
+    if view.chord != 0 {
+        let (name, offs, about) = CHORDS[usize::from(view.chord).min(CHORDS.len() - 1)];
+        let root = view.pr_hover_key.unwrap_or(60);
+        let names: Vec<String> = chord_keys(root, view.chord).into_iter().map(note_name).collect();
+        let shape: Vec<String> = offs.iter().map(|o| format!("+{o}")).collect();
+        let lead = if view.pr_hover_key.is_some() { "a click here places" } else { "on C4 a click places" };
+        lines.push(format!(
+            "{name} chord ({about}): {lead} {}  \u{2014}  the clicked key plus {} semitones. The outlines show where they'll go.",
+            names.join(" \u{00B7} "),
+            shape[1..].join(", ")
+        ));
+    }
+    if lines.is_empty() {
+        lines.push(
+            "Hint: pick a Scale to tint the notes that fit your song's key, or a Chord stamp to place a whole chord with one click.".to_string(),
+        );
+    }
+    egui::Frame::NONE.fill(pal().well).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for l in lines {
+            ui.add(egui::Label::new(egui::RichText::new(l).color(pal().dim).small()).selectable(false));
+        }
     });
 }
 
 fn chord_keys(root: u8, chord: u8) -> Vec<u8> {
-    let offs: &[u8] = match chord {
-        1 => &[0, 4, 7],
-        2 => &[0, 3, 7],
-        3 => &[0, 4, 7, 10],
-        _ => &[0],
-    };
-    offs.iter().map(|o| root.saturating_add(*o).min(127)).collect()
+    CHORDS[usize::from(chord).min(CHORDS.len() - 1)].1.iter().map(|o| root.saturating_add(*o).min(127)).collect()
 }
 
 fn dragged_note(n: PNote, resize: bool, tick: i64, key: i32, grab_t: i64, grab_k: i32) -> PNote {
@@ -2466,50 +2641,73 @@ fn draw_roll_note(painter: &egui::Painter, r: Rect, color: Color32, shown: PNote
     if shown.slide {
         painter.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.5, Color32::WHITE));
     }
-    if r.width() > 26.0 {
-        painter.text(
-            pos2(r.left() + 3.0, r.center().y),
+    if r.width() > 24.0 && r.height() >= 11.0 {
+        painter.with_clip_rect(r).text(
+            pos2(r.left() + 4.0, r.center().y),
             Align2::LEFT_CENTER,
-            format!("{}{}", NOTE_NAMES[usize::from(shown.key % 12)], i32::from(shown.key) / 12 - 1),
-            FontId::proportional(9.5),
+            note_name(shown.key),
+            FontId::proportional((r.height() * 0.55).clamp(9.0, 13.0)),
             pal().on_accent,
         );
     }
 }
 
 /// The piano roll's keyboard (sticky on the left) and bar ruler (sticky on top), drawn over the
-/// grid; returns their rects so clicks on them do not draw notes.
-fn roll_overlays(painter: &egui::Painter, rect: Rect, keys_x: f32, ruler_y: f32, (first, last): (usize, usize), pattern_end: usize) -> (Rect, Rect) {
+/// grid; returns their rects so clicks on them do not draw notes. Keys in the chosen scale are
+/// tinted and named, like the rows beside them.
+#[allow(clippy::too_many_arguments)]
+fn roll_overlays(
+    painter: &egui::Painter,
+    rect: Rect,
+    keys_x: f32,
+    ruler_y: f32,
+    (first, last): (usize, usize),
+    pattern_end: usize,
+    (kh, sw): (f32, f32),
+    scale: (u8, u8),
+) -> (Rect, Rect) {
     let width = rect.width();
     let grid_top = rect.top() + PR_RULER_H;
-    let y_of = |key: u8| grid_top + f32::from(PR_TOP_KEY - key.clamp(PR_BOTTOM_KEY, PR_TOP_KEY)) * KEY_H;
+    let y_of = |key: u8| grid_top + f32::from(PR_TOP_KEY - key.clamp(PR_BOTTOM_KEY, PR_TOP_KEY)) * kh;
     let keyboard = Rect::from_min_max(pos2(keys_x, grid_top), pos2(keys_x + PR_KEYS_W, rect.bottom()));
     for k in PR_BOTTOM_KEY..=PR_TOP_KEY {
-        let key_r = Rect::from_min_size(pos2(keys_x, y_of(k)), vec2(PR_KEYS_W, KEY_H));
-        painter.rect_filled(key_r.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, if is_black(k) { pal().key_black } else { pal().key_white });
-        if k % 12 == 0 {
+        let key_r = Rect::from_min_size(pos2(keys_x, y_of(k)), vec2(PR_KEYS_W, kh));
+        let fits = scale.1 != 0 && in_scale(k, scale);
+        let mut fill = if is_black(k) { pal().key_black } else { pal().key_white };
+        if fits {
+            fill = fill.lerp_to_gamma(pal().accent, if is_black(k) { 0.45 } else { 0.3 });
+        }
+        // Black keys are shorter, like a real keyboard.
+        let shape = if is_black(k) { Rect::from_min_size(key_r.min, vec2(PR_KEYS_W * 0.62, kh)) } else { key_r };
+        if is_black(k) {
+            painter.rect_filled(key_r.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, pal().key_white);
+        }
+        painter.rect_filled(shape.shrink2(vec2(0.0, 0.5)), CornerRadius { ne: 3, se: 3, ..Default::default() }, fill);
+        painter.line_segment([key_r.left_bottom(), key_r.right_bottom()], Stroke::new(1.0, pal().roll_line));
+        let root = fits && k % 12 == scale.0 % 12;
+        if (k % 12 == 0 || root) && kh >= 11.0 {
             painter.text(
                 pos2(key_r.right() - 4.0, key_r.center().y),
                 Align2::RIGHT_CENTER,
-                format!("C{}", i32::from(k) / 12 - 1),
-                FontId::proportional(9.0),
-                Color32::from_gray(90),
+                note_name(k),
+                if root { crate::theme::bold((kh * 0.5).clamp(9.0, 12.0)) } else { FontId::proportional((kh * 0.5).clamp(9.0, 12.0)) },
+                Color32::from_gray(70),
             );
         }
     }
-    painter.line_segment([keyboard.right_top(), keyboard.right_bottom()], Stroke::new(1.0, pal().line));
+    painter.rect_stroke(keyboard, CornerRadius::ZERO, Stroke::new(1.0, pal().line), StrokeKind::Inside);
     // Bar ruler (sticky on top).
     let ruler = Rect::from_min_size(pos2(rect.left(), ruler_y), vec2(width, PR_RULER_H));
     painter.rect_filled(ruler, 0.0, pal().panel);
     for bar in (first / 16)..=(last / 16) {
-        let x = rect.left() + PR_KEYS_W + (bar * 16) as f32 * PR_STEP_W;
+        let x = rect.left() + PR_KEYS_W + (bar * 16) as f32 * sw;
         painter.line_segment([pos2(x, ruler.top() + 4.0), pos2(x, ruler.bottom())], Stroke::new(1.0, pal().line));
         let past = bar * 16 >= pattern_end;
         painter.text(
             pos2(x + 4.0, ruler.center().y),
             Align2::LEFT_CENTER,
             format!("{}", bar + 1),
-            FontId::proportional(10.0),
+            FontId::proportional(11.0),
             if past { pal().dim.gamma_multiply(0.6) } else { pal().text },
         );
     }
@@ -2517,8 +2715,56 @@ fn roll_overlays(painter: &egui::Painter, rect: Rect, keys_x: f32, ruler_y: f32,
     (keyboard, ruler)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The piano roll's rows (tinted for the scale), the dimmed area past the pattern's end and the
+/// step, beat and bar lines in view; returns the first and last step in view.
+fn roll_background(
+    painter: &egui::Painter,
+    rect: Rect,
+    clip: Rect,
+    (kh, sw): (f32, f32),
+    scale: (u8, u8),
+    pattern_end: usize,
+    shown_steps: usize,
+) -> (usize, usize) {
+    let width = rect.width();
+    let grid_top = rect.top() + PR_RULER_H;
+    let y_of = |key: u8| grid_top + f32::from(PR_TOP_KEY - key.clamp(PR_BOTTOM_KEY, PR_TOP_KEY)) * kh;
+    // Rows: the chosen scale's rows tinted, its root a little more.
+    for k in PR_BOTTOM_KEY..=PR_TOP_KEY {
+        let y = y_of(k);
+        let row = Rect::from_min_size(pos2(rect.left() + PR_KEYS_W, y), vec2(width - PR_KEYS_W, kh));
+        let base = if is_black(k) { pal().roll_black } else { pal().roll_white };
+        let fill = if scale.1 != 0 && in_scale(k, scale) {
+            base.lerp_to_gamma(pal().accent, if k % 12 == scale.0 % 12 { 0.22 } else { 0.12 })
+        } else {
+            base
+        };
+        painter.rect_filled(row, 0.0, fill);
+        painter.line_segment([pos2(row.left(), y + kh), pos2(row.right(), y + kh)], Stroke::new(1.0, pal().roll_line));
+    }
+    // Past the pattern's end: dimmed, but still drawable.
+    let end_x = rect.left() + PR_KEYS_W + pattern_end as f32 * sw;
+    painter.rect_filled(Rect::from_min_max(pos2(end_x, grid_top), rect.max), 0.0, pal().bg.gamma_multiply(0.45));
+    // Columns: steps, beats, bars (only those in view).
+    let first = (((clip.left() - rect.left() - PR_KEYS_W) / sw).floor().max(0.0)) as usize;
+    let last = ((((clip.right() - rect.left() - PR_KEYS_W) / sw).ceil()) as usize + 1).min(shown_steps);
+    for i in first..=last {
+        let x = rect.left() + PR_KEYS_W + i as f32 * sw;
+        let (w, col) = if i % 16 == 0 {
+            (1.5, pal().line)
+        } else if i % 4 == 0 {
+            (1.0, pal().line.gamma_multiply(0.8))
+        } else {
+            (1.0, pal().line.gamma_multiply(0.35))
+        };
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(w, col));
+    }
+    (first, last)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<i64>, view: &mut View, actions: &mut Vec<Action>) {
+    let (kh, sw) = roll_zoom(view);
     let pid = p.id;
     let cid = c.id;
     let steps = usize::from(p.steps);
@@ -2527,17 +2773,27 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
     let pattern_end = p.bars() as usize * usize::from(beat::STEPS_PER_BAR);
     let shown_steps = (p.bars() as usize + 8).max(16) * usize::from(beat::STEPS_PER_BAR);
     let keys = usize::from(PR_TOP_KEY - PR_BOTTOM_KEY) + 1;
-    let width = PR_KEYS_W + shown_steps as f32 * PR_STEP_W;
-    let height = PR_RULER_H + keys as f32 * KEY_H;
+    let width = PR_KEYS_W + shown_steps as f32 * sw;
+    let height = PR_RULER_H + keys as f32 * kh;
     let notes: Vec<PNote> = p.notes.get(&cid).cloned().unwrap_or_default();
     let color = pal().accent;
-    let tick_px = PR_STEP_W / beat::STEP_TICKS as f32;
-    egui::ScrollArea::both().id_salt("pr_scroll").auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
+    let tick_px = sw / beat::STEP_TICKS as f32;
+    let len = if view.note_len == 0 { beat::STEP_TICKS as u32 } else { view.note_len };
+    // Ctrl+wheel zooms in and out of time while the pointer is over the roll.
+    let zoom = ui.ctx().input(|i| if i.modifiers.command { i.smooth_scroll_delta.y } else { 0.0 });
+    if zoom != 0.0 && ui.ui_contains_pointer() {
+        view.pr_step_w = (sw * (1.0 + zoom / 400.0)).clamp(16.0, 140.0);
+    }
+    let grid_h = (ui.available_height() - PR_VEL_H - 6.0).max(140.0);
+    let mut hover_key = None;
+    let mut content_left = ui.max_rect().left();
+    egui::ScrollArea::both().id_salt("pr_scroll").max_height(grid_h).auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
         let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+        content_left = rect.left();
         // Start scrolled to the middle of the keyboard (around C4).
         let first = egui::Id::unique(("pr_scrolled", cid));
         if !ui.ctx().data(|d| d.get_temp::<bool>(first).unwrap_or(false)) {
-            let y = rect.top() + PR_RULER_H + f32::from(PR_TOP_KEY - 72) * KEY_H;
+            let y = rect.top() + PR_RULER_H + f32::from(PR_TOP_KEY - 76) * kh;
             ui.scroll_to_rect(Rect::from_min_size(pos2(rect.left(), y), vec2(10.0, 200.0)), Some(egui::Align::Min));
             ui.ctx().data_mut(|d| d.insert_temp(first, true));
         }
@@ -2546,51 +2802,29 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
         // The keyboard and the bar ruler stay put while the grid scrolls under them.
         let keys_x = rect.left().max(clip.left());
         let ruler_y = rect.top().max(clip.top());
+        let keys_right = keys_x + PR_KEYS_W;
+        let ruler_bottom = ruler_y + PR_RULER_H;
         let grid_top = rect.top() + PR_RULER_H;
-        let y_of = |key: u8| grid_top + f32::from(PR_TOP_KEY - key.clamp(PR_BOTTOM_KEY, PR_TOP_KEY)) * KEY_H;
+        let y_of = |key: u8| grid_top + f32::from(PR_TOP_KEY - key.clamp(PR_BOTTOM_KEY, PR_TOP_KEY)) * kh;
         let x_of = |tick: i64| rect.left() + PR_KEYS_W + tick as f32 * tick_px;
-        // Rows.
-        for k in PR_BOTTOM_KEY..=PR_TOP_KEY {
-            let y = y_of(k);
-            let row = Rect::from_min_size(pos2(rect.left() + PR_KEYS_W, y), vec2(width - PR_KEYS_W, KEY_H));
-            let base = if is_black(k) { pal().roll_black } else { pal().roll_white };
-            let fill = if view.scale.1 != 0 && in_scale(k, view.scale) { base.lerp_to_gamma(pal().accent, 0.12) } else { base };
-            painter.rect_filled(row, 0.0, fill);
-            painter.line_segment([pos2(row.left(), y + KEY_H), pos2(row.right(), y + KEY_H)], Stroke::new(1.0, pal().roll_line));
-        }
-        // Past the pattern's end: dimmed, but still drawable.
-        let end_x = rect.left() + PR_KEYS_W + pattern_end as f32 * PR_STEP_W;
-        painter.rect_filled(Rect::from_min_max(pos2(end_x, grid_top), rect.max), 0.0, pal().bg.gamma_multiply(0.45));
-        // Columns: steps, beats, bars (only those in view).
-        let first = (((clip.left() - rect.left() - PR_KEYS_W) / PR_STEP_W).floor().max(0.0)) as usize;
-        let last = ((((clip.right() - rect.left() - PR_KEYS_W) / PR_STEP_W).ceil()) as usize + 1).min(shown_steps);
-        for i in first..=last {
-            let x = rect.left() + PR_KEYS_W + i as f32 * PR_STEP_W;
-            let (w, col) = if i % 16 == 0 {
-                (1.5, pal().line)
-            } else if i % 4 == 0 {
-                (1.0, pal().line.gamma_multiply(0.8))
-            } else {
-                (1.0, pal().line.gamma_multiply(0.35))
-            };
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(w, col));
-        }
+        let end_x = rect.left() + PR_KEYS_W + pattern_end as f32 * sw;
+        let (first, last) = roll_background(&painter, rect, clip, (kh, sw), view.scale, pattern_end, shown_steps);
         painter.line_segment([pos2(end_x, grid_top), pos2(end_x, rect.bottom())], Stroke::new(2.0, pal().accent2));
         // Ghost: the channel's step-sequencer hits, faint, for reference.
         for i in 0..steps {
             let s = p.step(cid, i);
             if s.on {
                 let key = c.sound.note(s.pitch);
-                let r = Rect::from_min_size(pos2(x_of(i as i64 * beat::STEP_TICKS), y_of(key)), vec2(PR_STEP_W, KEY_H)).shrink(1.0);
+                let r = Rect::from_min_size(pos2(x_of(i as i64 * beat::STEP_TICKS), y_of(key)), vec2(sw, kh)).shrink(1.0);
                 painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, color.gamma_multiply(0.6)), StrokeKind::Inside);
             }
         }
         // Notes (the dragged one where the pointer has it).
         let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
         let to_tick = |x: f32| ((x - rect.left() - PR_KEYS_W) / tick_px) as i64;
-        let to_key =
-            |y: f32| (i32::from(PR_TOP_KEY) - ((y - grid_top) / KEY_H).floor() as i32).clamp(i32::from(PR_BOTTOM_KEY), i32::from(PR_TOP_KEY));
+        let to_key = |y: f32| (i32::from(PR_TOP_KEY) - ((y - grid_top) / kh).floor() as i32).clamp(i32::from(PR_BOTTOM_KEY), i32::from(PR_TOP_KEY));
         let snap = |t: i64| (t / beat::STEP_TICKS) * beat::STEP_TICKS;
+        let in_grid = |pos: Pos2| rect.contains(pos) && clip.contains(pos) && pos.x > keys_right && pos.y > ruler_bottom;
         let mut hovered: Option<(usize, bool)> = None;
         let mut note_rects: Vec<Rect> = Vec::with_capacity(notes.len());
         for (i, n) in notes.iter().enumerate() {
@@ -2598,14 +2832,30 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
                 (Some((di, resize, grab_t, grab_k)), Some(pos)) if di == i => dragged_note(*n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k),
                 _ => *n,
             };
-            let r = Rect::from_min_size(pos2(x_of(i64::from(shown.start)), y_of(shown.key)), vec2(shown.len as f32 * tick_px, KEY_H))
+            let r = Rect::from_min_size(pos2(x_of(i64::from(shown.start)), y_of(shown.key)), vec2(shown.len as f32 * tick_px, kh))
                 .shrink2(vec2(0.5, 1.0));
             note_rects.push(r);
             draw_roll_note(&painter, r, color, shown);
             if let Some(pos) = pointer
                 && r.contains(pos)
+                && in_grid(pos)
             {
                 hovered = Some((i, pos.x > r.right() - 6.0));
+            }
+        }
+        // Where a click would put notes: outlines of the whole chord, so you can see it first.
+        if view.pr_tool != TOOL_DELETE
+            && hovered.is_none()
+            && view.note_drag.is_none()
+            && let Some(pos) = pointer.filter(|p| in_grid(*p))
+        {
+            let key = to_key(pos.y) as u8;
+            hover_key = Some(key);
+            let start = snap(to_tick(pos.x)).max(0);
+            for k in chord_keys(key, if view.pr_tool == TOOL_DRAW { view.chord } else { 0 }) {
+                let r = Rect::from_min_size(pos2(x_of(start), y_of(k)), vec2(len as f32 * tick_px, kh)).shrink2(vec2(0.5, 1.0));
+                painter.rect_filled(r, CornerRadius::same(3), color.gamma_multiply(0.18));
+                painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.5, color.gamma_multiply(0.8)), StrokeKind::Inside);
             }
         }
         // Playhead.
@@ -2613,50 +2863,82 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
             let x = x_of(t);
             painter.line_segment([pos2(x, grid_top), pos2(x, rect.bottom())], Stroke::new(1.5, pal().play));
         }
-        let (keyboard, ruler) = roll_overlays(&painter, rect, keys_x, ruler_y, (first, last), pattern_end);
+        roll_overlays(&painter, rect, keys_x, ruler_y, (first, last), pattern_end, (kh, sw), view.scale);
         // Interaction.
         if let Some((_, edge)) = hovered {
-            ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
+            ui.ctx().set_cursor_icon(match view.pr_tool {
+                TOOL_DELETE => egui::CursorIcon::NotAllowed,
+                _ if edge => egui::CursorIcon::ResizeHorizontal,
+                _ => egui::CursorIcon::Grab,
+            });
         }
-        // A drag is aimed where the button went down, not where the pointer is by the time the
-        // drag is recognised.
-        let origin = ui.ctx().input(|i| i.pointer.press_origin());
-        if resp.drag_started()
-            && let Some(pos) = origin
-            && let Some(i) = note_rects.iter().position(|r| r.contains(pos))
-            && let Some(n) = notes.get(i)
-        {
-            let edge = pos.x > note_rects[i].right() - 6.0;
-            view.note_drag = Some((i, edge, to_tick(pos.x) - i64::from(n.start), to_key(pos.y) - i32::from(n.key)));
-        }
-        if resp.drag_stopped()
-            && let (Some((i, resize, grab_t, grab_k)), Some(pos)) = (view.note_drag.take(), pointer)
-            && let Some(n) = notes.get(i).copied()
-        {
-            let new = dragged_note(n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k);
-            if new != n {
-                view.note_len = new.len;
-                actions.push(Action::Edit(if resize { "Note Length" } else { "Move Note" }, Box::new(move |b| b.set_note(pid, cid, i, new))));
-            }
-        }
-        if resp.clicked()
-            && hovered.is_none()
-            && let Some(pos) = pointer
-            && pos.x > keyboard.right()
-            && pos.y > ruler.bottom()
-        {
-            let start = u32::try_from(snap(to_tick(pos.x)).max(0)).unwrap_or(0);
-            let len = if view.note_len == 0 { beat::STEP_TICKS as u32 } else { view.note_len };
-            let slide = view.slide && matches!(c.sound, Sound::Bass808);
-            let keys = chord_keys(to_key(pos.y) as u8, if slide { 0 } else { view.chord });
-            actions.push(Action::Edit(
-                "Draw Note",
-                Box::new(move |b| {
-                    for key in keys {
-                        b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide });
+        let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+        match view.pr_tool {
+            TOOL_PAINT => {
+                // Every cell the pointer passes over gets a note, at the note length.
+                if (resp.clicked() || (resp.dragged() && primary_down))
+                    && let Some(pos) = pointer.filter(|p| in_grid(*p))
+                {
+                    let step = i64::from(len.max(1));
+                    let start = u32::try_from((to_tick(pos.x).max(0) / step) * step).unwrap_or(0);
+                    let key = to_key(pos.y) as u8;
+                    let taken = notes.iter().any(|n| n.key == key && n.start <= start && start < n.start + n.len);
+                    if !taken {
+                        actions.push(Action::Stroke(
+                            "Paint Notes",
+                            Box::new(move |b| {
+                                b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide: false });
+                            }),
+                        ));
                     }
-                }),
-            ));
+                }
+            }
+            TOOL_DELETE => {
+                if (resp.clicked() || (resp.dragged() && primary_down))
+                    && let Some((i, _)) = hovered
+                {
+                    actions.push(Action::Stroke("Delete Notes", Box::new(move |b| b.remove_note(pid, cid, i))));
+                }
+            }
+            _ => {
+                // A drag is aimed where the button went down, not where the pointer is by the
+                // time the drag is recognised.
+                let origin = ui.ctx().input(|i| i.pointer.press_origin());
+                if resp.drag_started()
+                    && let Some(pos) = origin
+                    && let Some(i) = note_rects.iter().position(|r| r.contains(pos))
+                    && let Some(n) = notes.get(i)
+                {
+                    let edge = pos.x > note_rects[i].right() - 6.0;
+                    view.note_drag = Some((i, edge, to_tick(pos.x) - i64::from(n.start), to_key(pos.y) - i32::from(n.key)));
+                }
+                if resp.drag_stopped()
+                    && let (Some((i, resize, grab_t, grab_k)), Some(pos)) = (view.note_drag.take(), pointer)
+                    && let Some(n) = notes.get(i).copied()
+                {
+                    let new = dragged_note(n, resize, to_tick(pos.x), to_key(pos.y), grab_t, grab_k);
+                    if new != n {
+                        view.note_len = new.len;
+                        actions.push(Action::Edit(if resize { "Note Length" } else { "Move Note" }, Box::new(move |b| b.set_note(pid, cid, i, new))));
+                    }
+                }
+                if resp.clicked()
+                    && hovered.is_none()
+                    && let Some(pos) = pointer.filter(|p| in_grid(*p))
+                {
+                    let start = u32::try_from(snap(to_tick(pos.x)).max(0)).unwrap_or(0);
+                    let slide = view.slide && matches!(c.sound, Sound::Bass808);
+                    let keys = chord_keys(to_key(pos.y) as u8, if slide { 0 } else { view.chord });
+                    actions.push(Action::Edit(
+                        "Draw Note",
+                        Box::new(move |b| {
+                            for key in keys {
+                                b.add_note(pid, cid, PNote { start, len, key, vel: 100, slide });
+                            }
+                        }),
+                    ));
+                }
+            }
         }
         if resp.secondary_clicked()
             && let Some((i, _)) = hovered
@@ -2670,6 +2952,64 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
         }
         let _ = b;
     });
+    view.pr_hover_key = hover_key;
+    velocity_lane(ui, &notes, (pid, cid), content_left, tick_px, actions);
+}
+
+/// Where the velocity lane was drawn last frame (for tests and tools).
+pub(crate) fn velocity_rect_id() -> egui::Id {
+    egui::Id::unique("lyfe-beat-velocity-rect")
+}
+
+/// Under the grid: a stem per note showing how hard it's played. Click or drag up and down to
+/// set it; a chord's notes move together.
+fn velocity_lane(ui: &mut Ui, notes: &[PNote], (pid, cid): (u64, u64), content_left: f32, tick_px: f32, actions: &mut Vec<Action>) {
+    ui.add_space(4.0);
+    let (lane, resp) = ui.allocate_exact_size(vec2(ui.available_width(), PR_VEL_H.min(ui.available_height()).max(48.0)), Sense::click_and_drag());
+    ui.ctx().data_mut(|d| d.insert_temp(velocity_rect_id(), lane));
+    let painter = ui.painter_at(lane);
+    painter.rect_filled(lane, CornerRadius::same(6), pal().roll_black);
+    let label = Rect::from_min_size(lane.min, vec2(PR_KEYS_W, lane.height()));
+    painter.rect_filled(label, CornerRadius { nw: 6, sw: 6, ..Default::default() }, pal().panel);
+    painter.text(label.center(), Align2::CENTER_CENTER, "Velocity", FontId::proportional(11.0), pal().dim);
+    let body = Rect::from_min_max(pos2(label.right() + 1.0, lane.top() + 8.0), pos2(lane.right(), lane.bottom() - 6.0));
+    for f in [0.25f32, 0.5, 0.75, 1.0] {
+        let y = body.bottom() - f * body.height();
+        painter.line_segment([pos2(body.left(), y), pos2(body.right(), y)], Stroke::new(1.0, pal().roll_line));
+    }
+    let x_of = |t: u32| content_left + PR_KEYS_W + t as f32 * tick_px;
+    let y_of = |v: u8| body.bottom() - f32::from(v) / 127.0 * body.height();
+    let stems = painter.with_clip_rect(body.expand2(vec2(0.0, 6.0)));
+    for n in notes {
+        let x = x_of(n.start) + 2.0;
+        let y = y_of(n.vel);
+        let end = (x_of(n.start + n.len) - 3.0).max(x);
+        stems.line_segment([pos2(x, y), pos2(end, y)], Stroke::new(1.5, pal().accent.gamma_multiply(0.55)));
+        stems.line_segment([pos2(x, body.bottom()), pos2(x, y)], Stroke::new(2.0, pal().accent));
+        stems.circle_filled(pos2(x, y), 4.0, pal().accent);
+    }
+    if (resp.clicked() || resp.dragged())
+        && let Some(pos) = resp.interact_pointer_pos()
+        && pos.x > body.left()
+    {
+        let tick = ((pos.x - content_left - PR_KEYS_W) / tick_px).max(0.0) as u32;
+        let vel = (((body.bottom() - pos.y) / body.height()) * 127.0).round().clamp(1.0, 127.0) as u8;
+        // The notes sounding under the pointer that started last (a chord moves together).
+        let latest = notes.iter().filter(|n| n.start <= tick && tick < n.start + n.len).map(|n| n.start).max();
+        let changes: Vec<(usize, PNote)> =
+            notes.iter().enumerate().filter(|(_, n)| Some(n.start) == latest && n.vel != vel).map(|(i, n)| (i, PNote { vel, ..*n })).collect();
+        if !changes.is_empty() {
+            actions.push(Action::Stroke(
+                "Note Velocity",
+                Box::new(move |b| {
+                    for (i, n) in changes {
+                        b.set_note(pid, cid, i, n);
+                    }
+                }),
+            ));
+        }
+    }
+    resp.on_hover_text("Velocity: how hard each note is played. Click or drag a note's stem up or down to change it");
 }
 
 #[cfg(test)]
