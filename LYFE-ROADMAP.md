@@ -58,6 +58,10 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Click the ruler to play from there, in 0.31.2
+
+- Fixed: clicking the bar numbers above the playlist (or the piano roll) did nothing. A click or drag there now moves the green playhead, and Play starts from that spot.
+
 ## Channel settings fit the window, in 0.31.1
 
 - Fixed: the channel settings ran off the screen in one long row. Its boxes now wrap onto new rows inside the window at any size, the sound list stays on the right, and long knob names no longer run together.

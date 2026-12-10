@@ -554,6 +554,22 @@ fn the_playhead_can_go_anywhere_in_the_song() {
     assert_eq!(half, bar.start + (bar.end - bar.start) / 2, "half way through bar 4");
 }
 
+#[test]
+fn clicking_the_ruler_moves_where_play_starts() {
+    let mut h = harness();
+    h.run_steps(2);
+    let rect: Rect = h.ctx.data(|d| d.get_temp(playlist_rect_id())).unwrap();
+    let view: View = h.ctx.data(|d| d.get_temp(view_id())).unwrap();
+    // Click the ruler half way into bar 3.
+    let at = pos2(rect.left() + LANE_HEAD_W + 2.5 * view.bar_px, rect.top() + RULER_H / 2.0);
+    press(&mut h, at, egui::PointerButton::Primary);
+    let bar3 = beat::bar_range(h.state().engine.session(), 2, 1).start;
+    let half = beat::tick_position(h.state().engine.session(), i64::from(beat::BAR_TICKS) * 5 / 2);
+    assert_eq!(h.state().engine.transport.position, half, "the playhead moved (bar 3 starts at {bar3})");
+    assert_eq!(h.state().engine.session().edit.selection.start, half, "and Play starts there");
+    assert!(beat(&h).song_mode);
+}
+
 /// Renders the window to PNGs in `LYFE_SHOTS` (a folder) for a look at the design, in every
 /// theme and with the piano roll open:
 /// `LYFE_SHOTS=dir cargo test -p soundcraft-ui-egui --lib beat_window::tests::shots -- --ignored`

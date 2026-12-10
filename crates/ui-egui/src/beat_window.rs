@@ -1025,6 +1025,8 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
             Action::LocateTick(tick) => {
                 let at = beat::tick_position(app.engine.session(), tick);
                 app.engine.transport_requests.push(TransportRequest::Locate(at));
+                // Play starts from the edit cursor, so it goes there too: the next Play starts here.
+                app.engine.session_mut().edit.selection = soundcraft_time::Range::point(at);
             }
             Action::ImportMidi(path, at) => import_midi(app, &path, at),
             Action::ImportFlp(path) => import_flp(app, &path),
@@ -2387,7 +2389,7 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
         }
         // Click or drag along the ruler: the playhead goes there.
         if (resp.clicked() || resp.dragged_by(egui::PointerButton::Primary))
-            && origin.is_some_and(|o| o.y < ruler_y + RULER_H && o.x > head_x + LANE_HEAD_W)
+            && pressed_at(origin, &resp, pointer).is_some_and(|o| o.y < ruler_y + RULER_H && o.x > head_x + LANE_HEAD_W)
             && let Some(pos) = pointer
         {
             let tick = ((pos.x - rect.left() - LANE_HEAD_W) / view.bar_px * beat::BAR_TICKS as f32).max(0.0) as i64;
@@ -2483,6 +2485,12 @@ fn playlist_drop(painter: &egui::Painter, resp: &egui::Response, pointer: Option
     if let Some(item) = resp.dnd_release_payload::<BrowserItem>() {
         actions.push(Action::DropOnPlaylist((*item).clone(), lane as u16, bar as u32));
     }
+}
+
+/// Where the mouse went down. egui forgets the press origin on the frame the button comes up,
+/// which is the frame a click is reported in; a click doesn't move, so it's where the pointer is.
+fn pressed_at(origin: Option<Pos2>, resp: &egui::Response, pointer: Option<Pos2>) -> Option<Pos2> {
+    origin.or(if resp.clicked() { pointer } else { None })
 }
 
 /// The playlist's bar ruler and track names, pinned to the top and left of the view.
@@ -3642,7 +3650,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
         }
         roll_overlays(&painter, rect, keys_x, ruler_y, (first, last), pattern_end, (kh, sw), view.scale);
         // Click or drag along the ruler: the playhead goes there.
-        let origin = ui.ctx().input(|i| i.pointer.press_origin());
+        let origin = pressed_at(ui.ctx().input(|i| i.pointer.press_origin()), &resp, pointer);
         if (resp.clicked() || resp.dragged_by(egui::PointerButton::Primary))
             && origin.is_some_and(|o| o.y < ruler_bottom && o.x > keys_right)
             && let Some(pos) = pointer
