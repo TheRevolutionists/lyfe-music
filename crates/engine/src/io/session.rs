@@ -46,6 +46,7 @@ pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String
 pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> Result<Vec<String>> {
     let text = read_session_text(path)?;
     let mut s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
+    crate::beat::restore_from_file(&mut s, &text);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
@@ -114,6 +115,23 @@ mod save_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_beat_survives_save_and_open() {
+        let dir = Scratch::new("beat-roundtrip");
+        let mut e = Engine::default();
+        crate::beat::edit(e.session_mut(), |b| {
+            let (p, c) = (b.current, b.channels.iter().find(|c| c.sound.pitched()).unwrap().id);
+            b.add_note(p, c, crate::beat::PNote { start: 0, len: 480, key: 60, vel: 90, slide: false });
+        });
+        let before = crate::beat::load(e.session()).expect("a beat");
+        let path = dir.0.join("Song.scraft");
+        save_session(&mut e, path.to_str().unwrap()).unwrap();
+        let mut e2 = Engine::default();
+        open_session(&mut e2, &path).unwrap();
+        let after = crate::beat::load(e2.session()).expect("the beat is still there after opening");
+        assert_eq!(before, after);
     }
 
     #[test]

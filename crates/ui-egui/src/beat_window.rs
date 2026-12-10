@@ -394,7 +394,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     match beat {
         None => {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.bg)).show(ui, |ui| {
-                no_beat(ui, &mut actions);
+                no_beat(ui, beat::has_beat(app.engine.session()), &mut actions);
             });
         }
         Some(b) => {
@@ -1376,13 +1376,23 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
     });
 }
 
-fn no_beat(ui: &mut Ui, actions: &mut Vec<Action>) {
+/// `unreadable`: the project has beat data this version can't read (it is kept until a new beat
+/// replaces it, and Undo brings it back).
+fn no_beat(ui: &mut Ui, unreadable: bool, actions: &mut Vec<Action>) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.3);
-        ui.label(egui::RichText::new("This project has no beat yet").color(pal().text).font(FontId::proportional(20.0)));
-        ui.label(egui::RichText::new("Start one: a drum kit and a bass in a channel rack, with a pattern ready to play.").color(pal().dim));
+        if unreadable {
+            ui.label(egui::RichText::new("This project's beat couldn't be read").color(pal().text).font(FontId::proportional(20.0)));
+            ui.label(
+                egui::RichText::new("Your file hasn't been changed. Close it without saving and check for a Lyfe Music update; starting a new beat replaces the old one.")
+                    .color(pal().dim),
+            );
+        } else {
+            ui.label(egui::RichText::new("This project has no beat yet").color(pal().text).font(FontId::proportional(20.0)));
+            ui.label(egui::RichText::new("Start one: a drum kit and a bass in a channel rack, with a pattern ready to play.").color(pal().dim));
+        }
         ui.add_space(12.0);
-        if pill(ui, "Start a beat", true, pal().accent).clicked() {
+        if pill(ui, if unreadable { "Start a new beat" } else { "Start a beat" }, true, pal().accent).clicked() {
             actions.push(Action::Edit("Start Beat", Box::new(|_| {})));
         }
     });

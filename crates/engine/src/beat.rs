@@ -486,6 +486,32 @@ pub fn load(s: &Session) -> Option<Beat> {
     (b.version <= VERSION).then_some(b)
 }
 
+/// Put back the beat a session file holds after [`Session::from_json`] read it. The file format
+/// cuts track comments to [`soundcraft_model::MAX_COMMENT_CHARS`] when it reads them, and the beat
+/// lives in one, so any beat bigger than that came back cut off and unreadable. `text` is the file
+/// that was read; the store track's comments are taken from it whole.
+pub fn restore_from_file(s: &mut Session, text: &str) {
+    let Some(id) = store_track(s).map(|t| t.id) else { return };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    let Some(full) = v.get("tracks").and_then(serde_json::Value::as_array).and_then(|tracks| {
+        tracks
+            .iter()
+            .find(|t| {
+                t.get("name").and_then(serde_json::Value::as_str) == Some(STORE_TRACK)
+                    && t.get("hidden").and_then(serde_json::Value::as_bool) == Some(true)
+            })
+            .and_then(|t| t.get("comments").and_then(serde_json::Value::as_str))
+    }) else {
+        return;
+    };
+    // Only a beat that reads back whole is put in.
+    if serde_json::from_str::<Beat>(full).is_ok()
+        && let Some(t) = s.track_mut(id)
+    {
+        t.comments = full.to_string();
+    }
+}
+
 /// Write `b` into the session (making the hidden store track the first time).
 pub fn store(s: &mut Session, b: &Beat) {
     let json = serde_json::to_string(b).unwrap_or_default();
