@@ -58,6 +58,17 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## One workspace, FL-style, in 0.27
+
+- Lyfe Music is only the pattern workspace now: the Studio (Edit) and full Mix windows are never
+  shown (their code stays for its unit tests).
+- The playlist fills the window, with numbered tracks to the bottom, beat lines and shaded
+  four-bar groups. The channel rack, piano roll and mixer open as movable windows over it:
+  click a clip or pattern for the rack, double-click a clip for its piano roll; F5 playlist,
+  F6 rack, F7 piano roll, F8 browser, F9 mixer.
+- Four themes: Dark (slate grey), Light, Lyfe Synch Dark (navy, pastel blue and pink) and
+  Lyfe Synch Light. Piano-roll notes are solid and named, in the theme's accent.
+
 ## Real recorded instruments in 0.26
 
 - 32 multi-sampled instruments recorded from real players (CC0 VCSL and VSCO-2-CE): Grand,

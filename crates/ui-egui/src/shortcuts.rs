@@ -240,6 +240,12 @@ fn fixed(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             cycle_edit_mode(app);
             true
         }
+        // In Lyfe Music's window the F-keys open its panels, as in pattern-based DAWs: F5 playlist,
+        // F6 channel rack, F7 piano roll, F8 browser, F9 mixer.
+        Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 if plain && app.ui.window == MainWindow::Beat && !app.ui.mix_separate => {
+            crate::beat_window::panel_key(key);
+            true
+        }
         // Outside the Edit window the F-keys switch windows, as in pattern-based DAWs:
         // F5 Beat (playlist and channel rack), F7 Studio (Edit), F9 Mixer.
         Key::F5 | Key::F7 | Key::F9 if plain && app.ui.window != MainWindow::Edit && !app.ui.mix_separate => {

@@ -14,6 +14,8 @@ pub enum Palette {
     Light = 1,
     /// Lyfe Sync's own look: soft pastel blue and pink on light surfaces.
     Lyfe = 2,
+    /// Lyfe Sync's colours at night: deep navy with pastel blue and pink.
+    LyfeDark = 3,
 }
 
 /// Unit tests that change or read the process-wide palette must own it until their assertions
@@ -84,19 +86,35 @@ pub enum ThemeMode {
     Light,
     #[default]
     Dark,
-    /// Pastel blue and pink: Lyfe Sync's colours.
+    /// Pastel blue and pink on light surfaces: Lyfe Sync's colours.
     Lyfe,
+    /// Lyfe Sync's colours on dark navy surfaces.
+    #[serde(rename = "lyfe-dark")]
+    LyfeDark,
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 4] = [Self::Lyfe, Self::Dark, Self::Light, Self::System];
+    /// The themes offered in menus. `System` (follow the computer) still loads from old settings.
+    pub const ALL: [Self; 4] = [Self::Dark, Self::Light, Self::LyfeDark, Self::Lyfe];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
-            Self::Lyfe => "Lyfe",
+            Self::Lyfe => "Lyfe Synch Light",
+            Self::LyfeDark => "Lyfe Synch Dark",
+        }
+    }
+
+    /// A line about the theme for menus.
+    pub const fn about(self) -> &'static str {
+        match self {
+            Self::System => "Follow your computer",
+            Self::Light => "Bright and clean",
+            Self::Dark => "Slate grey, easy on the eyes",
+            Self::Lyfe => "Pastel blue and pink",
+            Self::LyfeDark => "Pastel blue and pink on deep navy",
         }
     }
 
@@ -107,11 +125,12 @@ impl ThemeMode {
             Self::Light => "light",
             Self::Dark => "dark",
             Self::Lyfe => "lyfe",
+            Self::LyfeDark => "lyfe-dark",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.id().eq_ignore_ascii_case(s.trim()))
+        Self::ALL.into_iter().chain([Self::System]).find(|m| m.id().eq_ignore_ascii_case(s.trim()))
     }
 }
 
@@ -238,10 +257,10 @@ pub struct Tokens {
 
 impl Tokens {
     pub const DARK: Tokens = Tokens {
-        window_bg: Color32::from_rgb(30, 30, 30),
-        panel_bg: Color32::from_rgb(37, 37, 38),
-        panel_bg2: Color32::from_rgb(44, 44, 45),
-        toolbar_bg: Color32::from_rgb(30, 30, 31),
+        window_bg: Color32::from_rgb(40, 49, 56),
+        panel_bg: Color32::from_rgb(50, 61, 69),
+        panel_bg2: Color32::from_rgb(58, 70, 79),
+        toolbar_bg: Color32::from_rgb(36, 44, 51),
         toolbar_group: Color32::from_rgb(24, 24, 25),
         border: Color32::from_rgb(14, 14, 14),
         border_light: Color32::from_rgb(64, 64, 66),
@@ -294,7 +313,7 @@ impl Tokens {
         strip_section: Color32::from_rgb(36, 36, 38),
         slot_bg: Color32::from_rgb(28, 28, 29),
         automation_line: Color32::from_rgb(240, 240, 240),
-        menu_bar: Color32::from_rgb(22, 22, 23),
+        menu_bar: Color32::from_rgb(33, 41, 47),
         group_border: Color32::from_rgb(8, 8, 8),
         mode_off: Color32::from_rgb(20, 36, 22),
         mode_shuffle: Color32::from_rgb(246, 112, 102),
@@ -472,11 +491,47 @@ impl Tokens {
         ..Self::LIGHT
     };
 
+    /// Lyfe Sync's pastel blue and pink on deep navy; Dark's values where it has no reason to differ.
+    pub const LYFE_DARK: Tokens = Tokens {
+        window_bg: Color32::from_rgb(14, 16, 26),
+        panel_bg: Color32::from_rgb(20, 23, 36),
+        panel_bg2: Color32::from_rgb(28, 32, 49),
+        toolbar_bg: Color32::from_rgb(18, 21, 33),
+        toolbar_group: Color32::from_rgb(12, 14, 23),
+        border: Color32::from_rgb(8, 9, 16),
+        border_light: Color32::from_rgb(52, 58, 84),
+        text: Color32::from_rgb(232, 236, 250),
+        text_dim: Color32::from_rgb(146, 154, 186),
+        header_text: Color32::from_rgb(214, 220, 242),
+        counter_bg: Color32::from_rgb(8, 10, 18),
+        counter_text: Color32::from_rgb(130, 190, 255),
+        accent: Color32::from_rgb(122, 170, 250),
+        accent_dark: Color32::from_rgb(84, 128, 210),
+        button: Color32::from_rgb(38, 43, 64),
+        button_hi: Color32::from_rgb(52, 58, 86),
+        button_border: Color32::from_rgb(60, 66, 96),
+        name_field: Color32::from_rgb(30, 34, 52),
+        ruler_bg: Color32::from_rgb(24, 27, 42),
+        ruler_label_bg: Color32::from_rgb(24, 27, 42),
+        ruler_text: Color32::from_rgb(196, 204, 232),
+        playlist_bg: Color32::from_rgb(17, 19, 30),
+        playlist_alt: Color32::from_rgb(21, 24, 37),
+        grid_line: Color32::from_rgb(32, 36, 54),
+        bar_line: Color32::from_rgb(50, 56, 82),
+        playhead: Color32::from_rgb(246, 140, 190),
+        menu_bar: Color32::from_rgb(12, 14, 23),
+        strip_bg: Color32::from_rgb(22, 25, 39),
+        strip_section: Color32::from_rgb(28, 32, 49),
+        slot_bg: Color32::from_rgb(16, 18, 29),
+        ..Self::DARK
+    };
+
     pub fn current() -> Tokens {
         match palette() {
             Palette::Dark => Self::DARK,
             Palette::Light => Self::LIGHT,
             Palette::Lyfe => Self::LYFE,
+            Palette::LyfeDark => Self::LYFE_DARK,
         }
     }
 
@@ -499,19 +554,21 @@ pub fn palette() -> Palette {
     match PALETTE.load(Ordering::Relaxed) {
         1 => Palette::Light,
         2 => Palette::Lyfe,
+        3 => Palette::LyfeDark,
         _ => Palette::Dark,
     }
 }
 
 /// Whether the active palette has light surfaces (Light or Lyfe).
 pub fn is_light() -> bool {
-    palette() != Palette::Dark
+    matches!(palette(), Palette::Light | Palette::Lyfe)
 }
 
 /// The palette `mode` asks for now.
 pub fn wants_palette(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     match mode {
         ThemeMode::Lyfe => Palette::Lyfe,
+        ThemeMode::LyfeDark => Palette::LyfeDark,
         _ if wants_light(ctx, mode) => Palette::Light,
         _ => Palette::Dark,
     }
@@ -522,7 +579,7 @@ pub fn wants_palette(ctx: &egui::Context, mode: ThemeMode) -> Palette {
 pub fn wants_light(ctx: &egui::Context, mode: ThemeMode) -> bool {
     match mode {
         ThemeMode::Light | ThemeMode::Lyfe => true,
-        ThemeMode::Dark => false,
+        ThemeMode::Dark | ThemeMode::LyfeDark => false,
         ThemeMode::System => crate::appearance::resolve(ctx.system_theme(), || crate::appearance::desktop_theme(ctx)) == Some(egui::Theme::Light),
     }
 }
@@ -582,7 +639,7 @@ pub fn apply(ctx: &egui::Context, light: bool) {
 /// Make `palette` the active one and apply its visuals. Call only when it changes.
 pub fn apply_palette(ctx: &egui::Context, palette: Palette) {
     PALETTE.store(palette as u8, Ordering::Relaxed);
-    let light = palette != Palette::Dark;
+    let light = matches!(palette, Palette::Light | Palette::Lyfe);
     let t = Tokens::current();
     let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = t.panel_bg;
@@ -593,6 +650,8 @@ pub fn apply_palette(ctx: &egui::Context, palette: Palette) {
     v.widgets.inactive.weak_bg_fill = t.button;
     v.widgets.inactive.bg_fill = t.button;
     v.widgets.hovered.weak_bg_fill = t.button_hi;
+    // Window title bars (the channel rack, piano roll and mixer) and open menus.
+    v.widgets.open.weak_bg_fill = t.toolbar_bg;
     v.widgets.noninteractive.fg_stroke.color = t.text;
     v.widgets.inactive.fg_stroke.color = t.text;
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
@@ -618,6 +677,23 @@ mod tests {
     use super::*;
     use crate::{Services, SoundApp, UiState};
     use serde_json::json;
+
+    #[test]
+    fn there_are_four_themes_and_lyfe_dark_saves_and_loads() {
+        assert_eq!(ThemeMode::ALL.map(ThemeMode::label), ["Dark", "Light", "Lyfe Synch Dark", "Lyfe Synch Light"]);
+        for mode in ThemeMode::ALL.into_iter().chain([ThemeMode::System]) {
+            assert_eq!(ThemeMode::parse(mode.id()), Some(mode));
+            let saved = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<ThemeMode>(&saved).unwrap(), mode);
+        }
+        let _guard = lock_test_palette();
+        let ctx = egui::Context::default();
+        assert_eq!(wants_palette(&ctx, ThemeMode::LyfeDark), Palette::LyfeDark);
+        apply_palette(&ctx, Palette::LyfeDark);
+        assert!(!is_light());
+        assert_eq!(Tokens::current().panel_bg, Tokens::LYFE_DARK.panel_bg);
+        apply_palette(&ctx, Palette::Dark);
+    }
 
     #[test]
     fn test_palette_lock_is_reentrant_and_excludes_other_threads() {

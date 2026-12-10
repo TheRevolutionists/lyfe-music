@@ -1,4 +1,5 @@
 use super::*;
+use crate::MainWindow;
 use crate::Services;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -35,6 +36,16 @@ fn beat(h: &Harness<'_, SoundApp>) -> Beat {
     beat::load(h.state().engine.session()).expect("the Beat window starts a beat")
 }
 
+/// Closes the channel rack window, which opens over the playlist at start.
+fn close_rack(h: &mut Harness<'_, SoundApp>) {
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).expect("view stored");
+        v.hide_rack = true;
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(2);
+}
+
 fn playlist(h: &Harness<'_, SoundApp>) -> Rect {
     h.ctx.data(|d| d.get_temp::<Rect>(playlist_rect_id())).expect("playlist drawn")
 }
@@ -51,6 +62,7 @@ fn a_new_project_opens_with_a_starter_beat() {
 #[test]
 fn clicking_the_playlist_places_the_current_pattern() {
     let mut h = harness();
+    close_rack(&mut h);
     let r = playlist(&h);
     let at = r.min + vec2(LANE_HEAD_W + 3.5 * 96.0, RULER_H + 1.5 * LANE_H);
     press(&mut h, at, egui::PointerButton::Primary);
@@ -62,11 +74,64 @@ fn clicking_the_playlist_places_the_current_pattern() {
 #[test]
 fn right_clicking_a_clip_removes_it() {
     let mut h = harness();
+    close_rack(&mut h);
     let r = playlist(&h);
     let at = r.min + vec2(LANE_HEAD_W + 1.5 * 96.0, RULER_H + 0.5 * LANE_H);
     press(&mut h, at, egui::PointerButton::Secondary);
     assert_eq!(beat(&h).placements.len(), 1);
     assert!(h.state().engine.can_undo());
+}
+
+#[test]
+fn the_channel_rack_opens_over_the_playlist_and_clicking_a_clip_reopens_it() {
+    let mut h = harness();
+    assert!(!view(&h).hide_rack, "the channel rack is open at start");
+    assert!(view(&h).piano.is_none() && !view(&h).show_mixer);
+    close_rack(&mut h);
+    let r = playlist(&h);
+    // The starter beat has a clip at bar 1 on Track 1.
+    press(&mut h, r.min + vec2(LANE_HEAD_W + 0.5 * 96.0, RULER_H + 0.5 * LANE_H), egui::PointerButton::Primary);
+    assert!(!view(&h).hide_rack, "clicking a clip opens its pattern in the channel rack");
+    assert_eq!(beat(&h).placements.len(), 2, "clicking a clip doesn't place another one");
+}
+
+#[test]
+fn double_clicking_a_clip_opens_the_piano_roll() {
+    let mut h = harness();
+    close_rack(&mut h);
+    let at = playlist(&h).min + vec2(LANE_HEAD_W + 0.5 * 96.0, RULER_H + 0.5 * LANE_H);
+    h.hover_at(at);
+    h.step();
+    for _ in 0..2 {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+    let id = view(&h).piano.expect("the piano roll opened");
+    assert!(beat(&h).channel(id).is_some_and(|c| c.sound.pitched()));
+}
+
+#[test]
+fn the_f_keys_open_and_close_the_panels() {
+    let mut h = harness();
+    for (key, check) in [
+        (egui::Key::F9, (|v: &View| v.show_mixer) as fn(&View) -> bool),
+        (egui::Key::F7, |v: &View| v.piano.is_some()),
+        (egui::Key::F6, |v: &View| v.hide_rack),
+        (egui::Key::F8, |v: &View| !v.hide_browser),
+    ] {
+        let before = check(&view(&h));
+        h.key_press(key);
+        h.run_steps(2);
+        assert_ne!(check(&view(&h)), before, "{key:?} toggles its panel");
+    }
+    // F5 goes back to the playlist alone.
+    h.key_press(egui::Key::F5);
+    h.run_steps(2);
+    let v = view(&h);
+    assert!(v.hide_rack && v.piano.is_none() && !v.show_mixer);
 }
 
 fn drag(h: &mut Harness<'_, SoundApp>, from: Pos2, to: Pos2, modifiers: egui::Modifiers) {
@@ -89,6 +154,7 @@ fn drag(h: &mut Harness<'_, SoundApp>, from: Pos2, to: Pos2, modifiers: egui::Mo
 #[test]
 fn dragging_a_clip_moves_it_and_ctrl_dragging_copies_it() {
     let mut h = harness();
+    close_rack(&mut h);
     let r = playlist(&h);
     let first = r.min + vec2(LANE_HEAD_W + 0.5 * 96.0, RULER_H + 0.5 * LANE_H);
     drag(&mut h, first, first + vec2(4.0 * 96.0, 2.0 * LANE_H), egui::Modifiers::NONE);
@@ -193,7 +259,7 @@ fn every_palette_keeps_text_readable() {
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     };
-    for (name, p) in [("dark", DARK), ("light", LIGHT), ("lyfe", LYFE)] {
+    for (name, p) in [("dark", DARK), ("light", LIGHT), ("lyfe", LYFE), ("lyfe dark", LYFE_DARK)] {
         for (surface, fill) in [("bg", p.bg), ("panel", p.panel), ("card", p.card), ("card_hi", p.card_hi)] {
             let r = contrast(p.text, fill);
             assert!(r >= 7.0, "{name}: text on {surface} is {r:.2}:1");
@@ -287,4 +353,52 @@ fn the_browser_lists_the_recorded_instruments_by_name() {
     for name in ["Grand Piano", "Lofi Piano", "Upright Piano", "Violin Section", "French Horn", "Flute", "Vibraphone", "Acoustic Kick"] {
         assert!(h.query_by_label(name).is_some(), "{name} is in the browser");
     }
+}
+
+/// Renders the window to PNGs in `LYFE_SHOTS` (a folder) for a look at the design, in every
+/// theme and with the piano roll open:
+/// `LYFE_SHOTS=dir cargo test -p soundcraft-ui-egui --lib beat_window::tests::shots -- --ignored`
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots() {
+    let Some(dir) = std::env::var_os("LYFE_SHOTS").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&dir).unwrap();
+    let _palette = crate::theme::lock_test_palette();
+    let mut h = harness_sized(1600.0);
+    h.set_size(vec2(1600.0, 900.0));
+    for mode in crate::theme::ThemeMode::ALL {
+        apply(h.state_mut(), vec![Action::Theme(mode)]);
+        h.run_steps(4);
+        h.render().unwrap().save(dir.join(format!("beat-{}.png", mode.id()))).unwrap();
+    }
+    apply(h.state_mut(), vec![Action::Theme(crate::theme::ThemeMode::Dark)]);
+    let b = beat(&h);
+    let bass = b.channels.iter().find(|c| c.sound.pitched()).unwrap().id;
+    let pattern = b.current;
+    apply(
+        h.state_mut(),
+        vec![Action::Edit(
+            "Notes",
+            Box::new(move |b| {
+                let notes = (0..8u8).map(|i| PNote {
+                    start: u32::from(i) * 480,
+                    len: 480,
+                    key: 51 + [0, 2, 3, 5, 7, 8, 10, 12][usize::from(i)],
+                    vel: 100,
+                    slide: false,
+                });
+                if let Some(p) = b.pattern_mut(pattern) {
+                    p.notes.insert(bass, notes.collect());
+                }
+            }),
+        )],
+    );
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.piano = Some(bass);
+        v.hide_rack = true;
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(4);
+    h.render().unwrap().save(dir.join("beat-piano.png")).unwrap();
 }

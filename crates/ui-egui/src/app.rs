@@ -378,6 +378,12 @@ impl SoundApp {
         // `DragValue` and text completion), so checking afterwards would see them missing, leave
         // the batch pending, and inject the same edit/navigation/cut again next frame.
         let received_synthetic = self.pass_received_synthetic(&ctx);
+        // Lyfe Music is one workspace: the pattern window. The older Studio (Edit) and Mix windows
+        // stay in the code for their own unit tests but are never shown.
+        if !cfg!(test) {
+            self.ui.window = MainWindow::Beat;
+            self.ui.mix_separate = false;
+        }
         shortcuts::handle(self, &ctx);
         self.sample_drop_targets.clear();
         if !self.native_menu_bar {
