@@ -58,6 +58,11 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Channel settings fit the window, in 0.31.1
+
+- Fixed: the channel settings ran off the screen in one long row. Its boxes now wrap onto new rows inside the window at any size, the sound list stays on the right, and long knob names no longer run together.
+- A drum channel shows only its own drum's knobs (a Kick shows Level, Tune and Decay, not every drum's).
+
 ## Bring in FL Studio projects, instrument settings, a real mixer, in 0.31
 
 - Drop files on the window: audio on the playlist lands in that cell (anywhere else it becomes a channel), a MIDI file becomes a new pattern (placed where it was dropped), and an FL Studio project (.flp) is rebuilt as the beat. File > Import does the same with a file picker, and File > Open takes .flp and .mid too.

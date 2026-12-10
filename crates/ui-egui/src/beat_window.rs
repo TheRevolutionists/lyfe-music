@@ -635,7 +635,8 @@ fn panel_windows(app: &mut SoundApp, ctx: &egui::Context, area: Rect, b: &Beat, 
             .frame(frame)
             .constrain_to(area)
             .default_pos(area.min + vec2(90.0, 60.0))
-            .default_size(vec2((area.width() * 0.7).clamp(560.0, 1100.0), 360.0))
+            .default_size(vec2((area.width() * 0.7).clamp(520.0, 1100.0).min(area.width() - 40.0), (area.height() * 0.62).clamp(380.0, 640.0)))
+            .max_width(area.width() - 20.0)
             .collapsible(false)
             .resizable(true)
             .show(ctx, |ui| fx::channel_settings(app, ui, &c, view, actions));

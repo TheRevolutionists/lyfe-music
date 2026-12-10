@@ -105,7 +105,7 @@ pub(super) fn param_knob(
         }
         _ => {}
     }
-    let (r, resp) = ui.allocate_exact_size(vec2(62.0, 66.0), Sense::click_and_drag());
+    let (r, resp) = ui.allocate_exact_size(vec2(knob_width(pi), 66.0), Sense::click_and_drag());
     let c = pos2(r.center().x, r.top() + 22.0);
     let rad = 18.0;
     let t = pi.to_normalized(value);
@@ -146,6 +146,11 @@ pub(super) fn param_knob(
     None
 }
 
+/// A knob is as wide as its name needs (at least 62 points), so long names don't run together.
+fn knob_width(pi: &ParamInfo) -> f32 {
+    (pi.name.chars().count() as f32 * 6.4 + 12.0).max(62.0)
+}
+
 fn value_text(pi: &ParamInfo, value: f32) -> String {
     if pi.id == "pan" {
         let v = (value * 100.0).round();
@@ -158,6 +163,45 @@ fn value_text(pi: &ParamInfo, value: f32) -> String {
         };
     }
     pi.format(value)
+}
+
+/// Section boxes don't wrap on their own (egui places a box before knowing its size), so rows
+/// are broken by hand: each box's width is known from its controls.
+struct Flow {
+    avail: f32,
+    used: f32,
+}
+
+impl Flow {
+    const GAP: f32 = 8.0;
+
+    fn new(ui: &Ui) -> Self {
+        Self { avail: ui.available_width(), used: 0.0 }
+    }
+
+    /// Call before a box `width` wide: starts a new row when it wouldn't fit on this one.
+    fn next(&mut self, ui: &mut Ui, width: f32) {
+        if self.used > 0.0 && self.used + width > self.avail {
+            ui.end_row();
+            self.used = 0.0;
+        }
+        self.used += width + Self::GAP;
+    }
+}
+
+/// How wide a section of these controls is (title included).
+fn section_width(title: &str, params: &[&ParamInfo]) -> f32 {
+    let controls: f32 = params
+        .iter()
+        .map(|p| match p.unit {
+            Unit::Choice => 118.0,
+            Unit::Toggle => 96.0,
+            _ => knob_width(p),
+        })
+        .sum::<f32>()
+        + 2.0 * params.len().saturating_sub(1) as f32;
+    let title = title.len() as f32 * 9.0 + 30.0;
+    controls.max(title) + 22.0
 }
 
 /// A titled box of controls, like one section of a hardware synth's panel.
@@ -201,10 +245,10 @@ fn section<R>(ui: &mut Ui, title: &str, power: Option<bool>, add: impl FnOnce(&m
 
 /// An instrument's parameters in sections: those sharing a first word ("Amp Attack", "Amp
 /// Decay") together, the rest under "Sound".
-fn groups(params: &'static [ParamInfo]) -> Vec<(String, Vec<&'static ParamInfo>)> {
+fn groups(params: &[&'static ParamInfo]) -> Vec<(String, Vec<&'static ParamInfo>)> {
     let first = |p: &ParamInfo| p.name.split_whitespace().next().unwrap_or("").to_string();
     let mut out: Vec<(String, Vec<&'static ParamInfo>)> = Vec::new();
-    for pi in params {
+    for &pi in params {
         let word = first(pi);
         let shared = params.iter().filter(|q| first(q) == word).count() > 1;
         let title = if shared { word } else { "Sound".to_string() };
@@ -268,84 +312,107 @@ pub(super) fn channel_settings(app: &SoundApp, ui: &mut Ui, c: &Channel, view: &
         return;
     };
     let Some(tr) = app.engine.session().track(t) else { return };
-    let list_w = 210.0;
-    let main_w = (ui.available_width() - list_w - 16.0).max(260.0);
-    let height = ui.available_height();
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui(vec2(main_w, height), |ui| {
-            egui::ScrollArea::vertical().id_salt(("chan_settings", c.id)).auto_shrink([false, false]).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        // Channel: the mixer track's volume and pan.
-                        section(ui, "Channel", None, |ui| {
-                            if let Some(v) = param_knob(ui, ("vol", c.id), &VOLUME, tr.mixer.volume_db, p.accent, true) {
-                                actions.push(Action::Mixer(t, MixerChange::Volume(v)));
-                            }
-                            let pan = tr.mixer.pan.first().copied().unwrap_or(0.0);
-                            if let Some(v) = param_knob(ui, ("pan", c.id), &PAN, pan, p.accent, true) {
-                                actions.push(Action::Mixer(t, MixerChange::Pan(v)));
-                            }
-                        });
-                        // The instrument's own controls.
-                        if let Some(ins) = &tr.instrument
-                            && let Some(info) = soundcraft_dsp::plugin_info(&ins.plugin)
-                        {
-                            for (title, params) in groups(info.params) {
-                                let title = if title == "Sound" { info.name.to_string() } else { title };
-                                section(ui, &title, None, |ui| {
-                                    for pi in params {
-                                        let v = ins.params.get(pi.id).copied().unwrap_or(pi.default);
-                                        if let Some(v) = param_knob(ui, ("inst", c.id), pi, v, p.accent2, true) {
-                                            actions.push(Action::Fx(t, FxChange::Inst(pi.id.to_string(), v)));
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                        // Quick effects: the first slot holding each, or the first free slot.
-                        for &(title, plugin, knobs) in QUICK_FX {
-                            let Some(info) = soundcraft_dsp::plugin_info(plugin) else { continue };
-                            let slot = tr.mixer.inserts.iter().position(|s| s.as_ref().is_some_and(|i| i.plugin == plugin));
-                            let ins = slot.and_then(|s| tr.mixer.inserts[s].as_ref());
-                            let on = ins.is_some_and(|i| !i.bypass);
-                            let ((), toggled) = section(ui, title, Some(on), |ui| {
-                                for pi in info.params.iter().filter(|pi| knobs.contains(&pi.id)) {
-                                    let v = ins.and_then(|i| i.params.get(pi.id).copied()).unwrap_or(pi.default);
-                                    let changed = param_knob(ui, ("fx", c.id, plugin), pi, v, p.play, on);
-                                    if let (Some(v), Some(s)) = (changed, slot) {
-                                        actions.push(Action::Fx(t, FxChange::Param(s, pi.id.to_string(), v)));
-                                    }
-                                }
-                            });
-                            if toggled {
-                                match (slot, ins) {
-                                    (Some(s), Some(i)) => actions.push(Action::Fx(t, FxChange::Bypass(s, !i.bypass))),
-                                    _ => {
-                                        if let Some(free) = tr.mixer.inserts.iter().position(Option::is_none) {
-                                            actions.push(Action::Fx(t, FxChange::Add(free, plugin)));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("All effect slots in the mixer…").on_hover_text("Open this channel's mixer track (F9)").clicked() {
-                            view.show_mixer = true;
-                            view.mix_sel = Some(t.0);
-                        }
-                        if matches!(c.sound, Sound::Sample) && ui.button("Load a sample…").clicked() {
-                            actions.push(Action::LoadSample(c.id));
-                        }
-                    });
-                })
+    // The sounds to switch to, down the right side; the controls wrap in what's left.
+    egui::Panel::right(("chan_sounds_panel", c.id))
+        .exact_size(200.0)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, right: 0, top: 0, bottom: 0 }))
+        .show(ui, |ui| sound_list(ui, c, actions));
+    egui::ScrollArea::vertical().id_salt(("chan_settings", c.id)).auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_max_width(ui.available_width());
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        ui.horizontal_wrapped(|ui| {
+            let mut flow = Flow::new(ui);
+            // Channel: the mixer track's volume and pan.
+            flow.next(ui, section_width("Channel", &[&VOLUME, &PAN]));
+            section(ui, "Channel", None, |ui| {
+                if let Some(v) = param_knob(ui, ("vol", c.id), &VOLUME, tr.mixer.volume_db, p.accent, true) {
+                    actions.push(Action::Mixer(t, MixerChange::Volume(v)));
+                }
+                let pan = tr.mixer.pan.first().copied().unwrap_or(0.0);
+                if let Some(v) = param_knob(ui, ("pan", c.id), &PAN, pan, p.accent, true) {
+                    actions.push(Action::Mixer(t, MixerChange::Pan(v)));
+                }
             });
+            // The instrument's own controls (for a drum, only that drum's).
+            if let Some(ins) = &tr.instrument
+                && let Some(info) = soundcraft_dsp::plugin_info(&ins.plugin)
+            {
+                let params: Vec<&'static ParamInfo> = info.params.iter().filter(|pi| plays_on(&c.sound, pi.id)).collect();
+                // A drum's few knobs make one box named after it.
+                let sections = if matches!(c.sound, Sound::Drum { .. }) { vec![(c.name.clone(), params)] } else { groups(&params) };
+                for (title, params) in sections {
+                    let title = if title == "Sound" { info.name.to_string() } else { title };
+                    flow.next(ui, section_width(&title, &params));
+                    section(ui, &title, None, |ui| {
+                        for pi in params {
+                            let v = ins.params.get(pi.id).copied().unwrap_or(pi.default);
+                            if let Some(v) = param_knob(ui, ("inst", c.id), pi, v, p.accent2, true) {
+                                actions.push(Action::Fx(t, FxChange::Inst(pi.id.to_string(), v)));
+                            }
+                        }
+                    });
+                }
+            }
         });
-        ui.separator();
-        ui.allocate_ui(vec2(list_w, height), |ui| ui.vertical(|ui| sound_list(ui, c, actions)));
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new("EFFECTS").small().strong().color(p.dim));
+        ui.horizontal_wrapped(|ui| {
+            let mut flow = Flow::new(ui);
+            // Quick effects: the first slot holding each, or the first free slot.
+            for &(title, plugin, knobs) in QUICK_FX {
+                let Some(info) = soundcraft_dsp::plugin_info(plugin) else { continue };
+                let shown: Vec<&ParamInfo> = info.params.iter().filter(|pi| knobs.contains(&pi.id)).collect();
+                flow.next(ui, section_width(title, &shown) + 20.0);
+                let slot = tr.mixer.inserts.iter().position(|s| s.as_ref().is_some_and(|i| i.plugin == plugin));
+                let ins = slot.and_then(|s| tr.mixer.inserts[s].as_ref());
+                let on = ins.is_some_and(|i| !i.bypass);
+                let ((), toggled) = section(ui, title, Some(on), |ui| {
+                    for pi in shown {
+                        let v = ins.and_then(|i| i.params.get(pi.id).copied()).unwrap_or(pi.default);
+                        let changed = param_knob(ui, ("fx", c.id, plugin), pi, v, p.play, on);
+                        if let (Some(v), Some(s)) = (changed, slot) {
+                            actions.push(Action::Fx(t, FxChange::Param(s, pi.id.to_string(), v)));
+                        }
+                    }
+                });
+                if toggled {
+                    match (slot, ins) {
+                        (Some(s), Some(i)) => actions.push(Action::Fx(t, FxChange::Bypass(s, !i.bypass))),
+                        _ => {
+                            if let Some(free) = tr.mixer.inserts.iter().position(Option::is_none) {
+                                actions.push(Action::Fx(t, FxChange::Add(free, plugin)));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("All effect slots in the mixer…").on_hover_text("Open this channel's mixer track (F9)").clicked() {
+                view.show_mixer = true;
+                view.mix_sel = Some(t.0);
+            }
+            if matches!(c.sound, Sound::Sample) && ui.button("Load a sample…").clicked() {
+                actions.push(Action::LoadSample(c.id));
+            }
+        });
     });
+}
+
+/// Whether instrument parameter `id` matters to `sound`: the Drum Synth plays one voice per
+/// channel, so a kick channel shows the kick's knobs (and the level), not the snare's.
+pub(super) fn plays_on(sound: &Sound, id: &str) -> bool {
+    let Sound::Drum { note } = sound else { return true };
+    let voice = match note {
+        36 | 35 => "kick_",
+        38 | 40 => "snare_",
+        42 | 44 => "hat_",
+        46 => "open_hat_",
+        41 | 43 | 45 | 47 | 48 | 50 => "tom_",
+        49 | 51 | 52 | 55 | 57 | 59 => "cymbal_",
+        _ => "",
+    };
+    id == "level" || (!voice.is_empty() && id.starts_with(voice))
 }
 
 /// The sounds of the channel's family (switchable to another family), like an instrument's

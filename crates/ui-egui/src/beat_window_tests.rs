@@ -726,3 +726,43 @@ fn a_midi_file_becomes_a_pattern_where_it_was_dropped() {
     assert_eq!(drop_kind(std::path::Path::new("x.scraft")), None, "projects are left for the window to open");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Opens the settings of the channel `pick` chooses in a window `width` wide.
+fn settings_rect(width: f32, pick: impl Fn(&Channel) -> bool) -> (Harness<'static, SoundApp>, Rect) {
+    let mut h = harness_sized(width);
+    close_rack(&mut h);
+    let id = beat(&h).channels.iter().find(|c| pick(c)).unwrap().id;
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.settings = Some(id);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(6);
+    let r = h.ctx.memory(|m| m.area_rect(egui::Id::unique("beat_channel_settings"))).expect("settings window shown");
+    (h, r)
+}
+
+#[test]
+fn channel_settings_fit_in_the_window_at_any_size() {
+    for width in [1000.0, 1280.0, 1600.0, 1920.0] {
+        for drum in [true, false] {
+            let (h, r) = settings_rect(width, |c| matches!(c.sound, Sound::Drum { .. }) == drum);
+            let screen = h.ctx.content_rect();
+            assert!(screen.contains_rect(r), "{width} wide, drum {drum}: settings {r:?} outside {screen:?}");
+            assert!(r.width() <= width - 150.0, "{width}: the window is {} wide", r.width());
+        }
+    }
+}
+
+#[test]
+fn a_drum_channels_settings_show_only_its_own_drums_knobs() {
+    let kick = Sound::Drum { note: 36 };
+    assert!(fx::plays_on(&kick, "kick_tune") && fx::plays_on(&kick, "level"));
+    assert!(!fx::plays_on(&kick, "snare_tune") && !fx::plays_on(&kick, "tom_decay"));
+    let hat = Sound::Drum { note: 42 };
+    assert!(fx::plays_on(&hat, "hat_decay") && !fx::plays_on(&hat, "open_hat_decay"));
+    assert!(fx::plays_on(&Sound::Synth { root: 48 }, "cutoff"), "other sounds show everything");
+    // The kick's window is narrow: one small section of drum knobs, not ten.
+    let (_, kick_r) = settings_rect(1600.0, |c| c.sound == kick);
+    assert!(kick_r.width() < 1100.0, "{kick_r:?}");
+}
