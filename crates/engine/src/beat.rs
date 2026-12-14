@@ -178,9 +178,27 @@ pub struct Pattern {
     /// Each pitched channel's piano-roll notes, by channel id.
     #[serde(default)]
     pub notes: BTreeMap<u64, Vec<PNote>>,
+    /// The channels this pattern is for, when it was started from one instrument: the rack then
+    /// shows only these (and any other that plays in it). `None` shows every channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<u64>>,
 }
 
 impl Pattern {
+    /// Whether the rack shows `channel` while this pattern is open.
+    pub fn shows(&self, channel: u64) -> bool {
+        self.only.as_ref().is_none_or(|o| o.contains(&channel)) || self.plays(channel)
+    }
+
+    /// Keep `channel` in view when the pattern shows only some.
+    pub fn include(&mut self, channel: u64) {
+        if let Some(only) = &mut self.only
+            && !only.contains(&channel)
+        {
+            only.push(channel);
+        }
+    }
+
     /// Whole bars the pattern spans (a partial bar counts as one).
     pub fn bars(&self) -> u32 {
         self.length_ticks().div_ceil(BAR_TICKS).max(1)
@@ -312,7 +330,7 @@ impl Beat {
                 p.color = color;
                 p
             }
-            None => Pattern { id, name, color, steps: STEPS_PER_BAR, rows: BTreeMap::new(), notes: BTreeMap::new() },
+            None => Pattern { id, name, color, steps: STEPS_PER_BAR, rows: BTreeMap::new(), notes: BTreeMap::new(), only: None },
         };
         self.patterns.push(p);
         id
@@ -471,6 +489,7 @@ fn unreachable_pattern(patterns: &mut Vec<Pattern>) -> &mut Pattern {
             steps: STEPS_PER_BAR,
             rows: BTreeMap::new(),
             notes: BTreeMap::new(),
+            only: None,
         });
     }
     let last = patterns.len() - 1;

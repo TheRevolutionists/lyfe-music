@@ -158,7 +158,7 @@ pub(super) fn changed(before: &[(u64, Sound)], after: &Beat) -> Option<u64> {
 pub(super) fn picks_sound(a: &Action) -> bool {
     match a {
         Action::Edit(label, _) => matches!(*label, "Add Channel" | "Channel Sound"),
-        Action::SwapSound(..) | Action::DropOnPlaylist(..) => true,
+        Action::SwapSound(..) | Action::DropOnPlaylist(..) | Action::DropOnPatterns(_) | Action::AddToPattern(..) => true,
         _ => false,
     }
 }

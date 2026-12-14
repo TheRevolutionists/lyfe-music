@@ -129,7 +129,7 @@ pub(super) fn param_knob(
     match pi.unit {
         Unit::Toggle => {
             let mut on = value >= 0.5;
-            return ui.checkbox(&mut on, pi.name).changed().then_some(if on { 1.0 } else { 0.0 });
+            return super::tick_box(ui, &mut on, pi.name).changed().then_some(if on { 1.0 } else { 0.0 });
         }
         Unit::Choice => {
             let mut out = None;

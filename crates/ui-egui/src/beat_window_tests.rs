@@ -535,13 +535,6 @@ fn dropping_a_sound_on_a_channel_swaps_it_and_keeps_its_notes() {
     assert!(matches!(c.sound, Sound::Instrument { .. }));
     assert_eq!(b.pattern(pattern).unwrap().notes[&bass].len(), 1, "the melody stays");
     assert!(h.state().engine.can_undo());
-    // A pattern made by dropping a sound plays just that one channel, so it can be swapped too.
-    apply(h.state_mut(), vec![Action::DropOnPlaylist(BrowserItem::Sound("Clap".into(), Sound::Drum { note: 39 }), 4, 0)]);
-    h.run_steps(2);
-    let b = beat(&h);
-    let p = b.pattern(b.current).unwrap();
-    assert_eq!(only_channel(&b, p), Some(b.channels.last().unwrap().id));
-    assert_eq!(only_channel(&b, b.patterns.first().unwrap()), None, "the starter pattern has several");
 }
 
 #[test]
@@ -949,5 +942,180 @@ fn clicking_a_sound_in_the_list_switches_to_it() {
         let at = h.get_by_label(name).rect().center();
         press(&mut h, at, egui::PointerButton::Primary);
         assert_eq!(sound(&h), plugin);
+    }
+}
+
+/// The pattern list's row for a pattern (rows are painted, not labelled).
+fn pattern_row(h: &Harness<'_, SoundApp>, i: usize) -> Pos2 {
+    let top = h.get_by_label_contains("Click to open it").rect();
+    pos2(top.left() + 40.0, top.bottom() + 24.0 + i as f32 * 33.0)
+}
+
+/// The names of the channels the rack shows for the open pattern.
+fn rack(h: &Harness<'_, SoundApp>) -> Vec<String> {
+    let b = beat(h);
+    let p = b.pattern(b.current).unwrap();
+    b.channels.iter().filter(|c| p.shows(c.id)).map(|c| c.name.clone()).collect()
+}
+
+#[test]
+fn dragging_an_instrument_onto_patterns_makes_a_pattern_with_just_it() {
+    for (sound, at) in [("Grand Piano", 0.0), ("Upright Piano", 300.0), ("Clap", 300.0)] {
+        let mut h = harness_sized(1900.0);
+        close_rack(&mut h);
+        let before = beat(&h);
+        let from = h.get_by_label(sound).rect().center();
+        // On the panel's heading, or the empty space under the patterns.
+        let to = if at == 0.0 { h.get_by_label_contains("Click to open it").rect().center() } else { pattern_row(&h, 1) + vec2(0.0, at) };
+        drag(&mut h, from, to, egui::Modifiers::NONE);
+        let b = beat(&h);
+        assert_eq!(b.patterns.len(), before.patterns.len() + 1, "{sound}: one new pattern");
+        assert_eq!(b.placements, before.placements, "the song isn't touched");
+        let p = b.pattern(b.current).unwrap();
+        assert!(p.name.starts_with(sound), "named after it: {}", p.name);
+        let c = b.channels.last().unwrap();
+        assert_eq!(p.only, Some(vec![c.id]));
+        assert_eq!(rack(&h), vec![c.name.clone()], "just that instrument");
+        let pitched = c.sound.pitched();
+        assert_eq!(view(&h).piano, pitched.then_some(c.id), "an instrument opens its piano roll");
+        assert_eq!(view(&h).hide_rack, pitched, "a drum opens the rack");
+        assert!(!b.song_mode, "Play plays the new pattern");
+        // "Show all" brings the other channels back; one Undo takes the pattern away again.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(beat(&h).patterns.len(), before.patterns.len());
+    }
+}
+
+#[test]
+fn dragging_an_instrument_onto_a_pattern_adds_it_to_that_pattern() {
+    let mut h = harness_sized(1900.0);
+    close_rack(&mut h);
+    // A pattern with only a piano, placed on track 4, and another one open.
+    let piano = BrowserItem::Sound("Grand Piano".into(), Sound::Instrument { id: "lyfe_inst_grand_piano".into(), note: None });
+    apply(h.state_mut(), vec![Action::DropOnPlaylist(piano, 3, 2)]);
+    h.run_steps(2);
+    let pid = beat(&h).current;
+    let first = beat(&h).patterns[0].id;
+    let open_first = move |h: &mut Harness<'_, SoundApp>| {
+        apply(h.state_mut(), vec![Action::Edit("Select", Box::new(move |b| b.current = first))]);
+        h.ctx.data_mut(|d| {
+            let mut v: View = d.get_temp(view_id()).unwrap();
+            v.piano = None;
+            v.hide_rack = true;
+            d.insert_temp(view_id(), v);
+        });
+        h.run_steps(3);
+    };
+    open_first(&mut h);
+    // Onto its row in the list: it joins, and nothing is swapped or lost.
+    let (from, to) = (h.get_by_label("Upright Piano").rect().center(), pattern_row(&h, 1));
+    drag(&mut h, from, to, egui::Modifiers::NONE);
+    assert_eq!(beat(&h).current, pid, "the pattern it was dropped on opens");
+    assert_eq!(rack(&h), vec!["Grand Piano", "Upright Piano"]);
+    assert_eq!(beat(&h).patterns.len(), 2, "no extra pattern");
+    assert_eq!(view(&h).piano, Some(beat(&h).channels.last().unwrap().id));
+    open_first(&mut h);
+    // Onto its clip in the playlist.
+    let from = h.get_by_label("Clap").rect().center();
+    let clip = playlist(&h).min + vec2(LANE_HEAD_W + 2.5 * 96.0, RULER_H + 3.5 * LANE_H);
+    drag(&mut h, from, clip, egui::Modifiers::NONE);
+    assert_eq!(rack(&h), vec!["Grand Piano", "Upright Piano", "Clap 2"]);
+    assert!(!view(&h).hide_rack, "a drum's steps are in the rack");
+    open_first(&mut h);
+    // Onto a pattern that already has several instruments, which used to refuse.
+    let (from, to) = (h.get_by_label("Wurlitzer").rect().center(), pattern_row(&h, 0));
+    drag(&mut h, from, to, egui::Modifiers::NONE);
+    assert_eq!(beat(&h).current, first);
+    assert_eq!(rack(&h).last().map(String::as_str), Some("Wurlitzer"));
+}
+
+#[test]
+fn dragging_an_instrument_onto_a_track_name_puts_it_after_that_tracks_clips() {
+    let mut h = harness_sized(1900.0);
+    close_rack(&mut h);
+    let from = h.get_by_label("Grand Piano").rect().center();
+    let to = playlist(&h).min + vec2(30.0, RULER_H + 0.5 * LANE_H);
+    drag(&mut h, from, to, egui::Modifiers::NONE);
+    let b = beat(&h);
+    let new = b.placements.iter().find(|p| p.pattern == b.current).expect("placed");
+    assert_eq!((new.lane, new.bar), (0, 2), "track 1 has clips in its first two bars");
+}
+
+#[test]
+fn a_pattern_of_one_instrument_keeps_what_you_add_and_can_show_everything() {
+    let mut h = harness();
+    apply(h.state_mut(), vec![Action::DropOnPatterns(BrowserItem::Sound("Synth".into(), Sound::Synth { root: 48 }))]);
+    apply(h.state_mut(), vec![Action::Edit("Add Channel", Box::new(|b| add_channel(b, "808 Bass", Sound::Bass808)))]);
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.hide_rack = false;
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    assert_eq!(rack(&h), vec!["Synth", "808 Bass"], "a channel added while it is open belongs to it");
+    let reopened: Beat = serde_json::from_str(&serde_json::to_string(&beat(&h)).unwrap()).unwrap();
+    assert_eq!(reopened, beat(&h), "it is saved with the project");
+    let cid = beat(&h).channels.last().unwrap().id;
+    apply(h.state_mut(), vec![Action::Edit("Delete", Box::new(move |b| delete_channel(b, cid)))]);
+    assert_eq!(rack(&h), vec!["Synth"]);
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.piano = None;
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    let all = h.get_by_label_contains("Show all (").rect().center();
+    press(&mut h, all, egui::PointerButton::Primary);
+    assert_eq!(rack(&h).len(), beat(&h).channels.len());
+}
+
+#[test]
+fn snap_to_scale_says_whether_it_is_on_and_off_means_off() {
+    let mut h = harness();
+    let bass = piano_with_a_note(&mut h, 100);
+    assert!(h.query_by_label("Snap to scale: Off").is_some());
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.scale = (0, 1);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(3);
+    let area = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).unwrap();
+    for (label, next) in [("Snap to scale: Off", false), ("Snap to scale: On", true), ("Snap to scale: Off", false)] {
+        if h.query_by_label(label).is_none() {
+            let other = if next { "Snap to scale: Off" } else { "Snap to scale: On" };
+            let at = h.get_by_label(other).rect().center();
+            press(&mut h, at, egui::PointerButton::Primary);
+        }
+        assert!(h.query_by_label(label).is_some(), "the button says {label}");
+        for tool in [TOOL_DRAW, TOOL_PAINT] {
+            h.ctx.data_mut(|d| {
+                let mut v: View = d.get_temp(view_id()).unwrap();
+                v.pr_tool = tool;
+                d.insert_temp(view_id(), v);
+            });
+            let mut drawn = Vec::new();
+            for i in 0..12 {
+                let at = area.center() + vec2(60.0, f32::from(i as u8) * KEY_H_DEFAULT - 100.0);
+                h.hover_at(at);
+                h.run_steps(2);
+                let shown = view(&h).pr_hover_key.expect("an outline shows where it lands");
+                press(&mut h, at, egui::PointerButton::Primary);
+                let b = beat(&h);
+                let notes = &b.pattern(b.current).unwrap().notes[&bass];
+                assert!(notes.iter().any(|n| n.key == shown && n.start > 0), "it lands where the outline was");
+                drawn.push(shown);
+                apply(
+                    h.state_mut(),
+                    vec![
+                        Action::EndStroke,
+                        Action::Edit("Clear", Box::new(move |b| b.current_mut().notes.get_mut(&bass).unwrap().retain(|n| n.start == 0))),
+                    ],
+                );
+                h.run_steps(2);
+            }
+            let off_scale = drawn.iter().filter(|k| !in_scale(**k, (0, 1))).count();
+            assert_eq!(off_scale, if next { 0 } else { 5 }, "{label}: {drawn:?}");
+        }
     }
 }

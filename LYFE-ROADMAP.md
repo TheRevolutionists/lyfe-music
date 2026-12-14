@@ -58,6 +58,18 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Drop sounds on patterns, and a clear Snap to scale, in 0.32.1
+
+- Drag a sound from the browser onto the Patterns panel: a new pattern with just it. Instruments open their piano
+  roll; drums play once on step 1 and open the rack.
+- Drag a sound onto a pattern (in the list, or its clip in the playlist) to add it there, however many instruments
+  the pattern has. It used to swap a lone instrument and refuse the rest; swapping is now only on the rack's rows.
+- Drag a sound onto a track's name in the playlist: it goes after that track's last clip.
+- A pattern started from one sound shows only its own instruments in the rack, with "Show all" for the others
+  (`Pattern::only` in `crates/engine/src/beat.rs`).
+- Fixed: Snap to scale was a checkbox whose box could not be seen, so off looked like on. It is now a button that
+  says On or Off, and the outline in the grid shows the key a note will really land on. Other checkboxes have outlines.
+
 ## Instruments that sound real, and effects that work, in 0.32
 
 - Every recorded instrument rebuilt from better recordings (`tools/build_sounds.py`, `tools/sound_dsp.py`): the
@@ -96,7 +108,7 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 
 ## Swap sounds, select notes, move the playhead, in 0.30
 
-- Drag a sound from the browser onto a channel in the rack, a pattern in the list or a clip in the playlist: it pulses with "Swap to ...", and letting go swaps the instrument while keeping every step and note. (A pattern with several instruments says to drop on one in the rack.)
+- Drag a sound from the browser onto a channel in the rack: it pulses with "Swap to ...", and letting go swaps the instrument while keeping every step and note.
 - Piano roll: Ctrl+A selects every note; Ctrl+click picks notes; dragging one moves (or stretches) the whole selection; Delete removes it; Escape or a click on empty grid lets go.
 - Ctrl+mouse wheel zooms the playlist and piano roll (it never actually worked before); pressing the wheel and dragging moves around both.
 - Click or drag along the playlist's or piano roll's ruler to put the playhead anywhere; the piano roll shows it while stopped too.

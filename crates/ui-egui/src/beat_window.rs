@@ -266,6 +266,18 @@ struct View {
     laid_out: bool,
 }
 
+impl View {
+    /// Whether drawn notes are being kept in the scale.
+    fn snaps(&self) -> bool {
+        self.snap_scale && self.scale.1 != 0
+    }
+
+    /// The key a note drawn at `key` gets.
+    fn lands_on(&self, key: u8) -> u8 {
+        if self.snaps() { snap_to_scale(key, self.scale) } else { key }
+    }
+}
+
 /// The cached Beat and the session revision it was read at.
 #[derive(Clone, Default)]
 struct Cache {
@@ -296,8 +308,13 @@ enum Action {
     /// Something dragged from the browser and dropped on the playlist at (lane, bar): it gets a
     /// channel and a new pattern of its own, placed there.
     DropOnPlaylist(BrowserItem, u16, u32),
-    /// Something dragged from the browser and dropped on a channel (or a one-instrument pattern):
-    /// the channel takes the new sound and keeps its steps and notes.
+    /// Something dragged from the browser and dropped in the pattern list: a new pattern with just it.
+    DropOnPatterns(BrowserItem),
+    /// Something dragged from the browser and dropped on a pattern (in the list, or its clip in the
+    /// playlist): the instrument joins that pattern.
+    AddToPattern(u64, BrowserItem),
+    /// Something dragged from the browser and dropped on a channel in the rack: the channel takes
+    /// the new sound and keeps its steps and notes.
     SwapSound(u64, BrowserItem),
     /// Move the playhead to a song tick (Song mode) or a tick of the looping pattern.
     LocateTick(i64),
@@ -343,6 +360,8 @@ thread_local! {
     static OPEN_PIANO: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// A browser sound is over a swap target this frame (the rack then doesn't light up whole).
     static SWAP_HOVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What letting go of the dragged browser sound will do, shown beside the pointer.
+    static DROP_SAYS: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Where the playlist was last drawn: its whole grid, the part on screen, and pixels per bar.
     static PLAYLIST_AT: std::cell::Cell<Option<(Rect, Rect, f32)>> = const { std::cell::Cell::new(None) };
 }
@@ -363,6 +382,14 @@ impl BrowserItem {
             BrowserItem::File(path) => std::path::Path::new(path).file_stem().and_then(|x| x.to_str()).unwrap_or("Sample").to_string(),
         }
     }
+
+    /// The sound a channel made from it has, and the file to load into it.
+    fn into_sound(self) -> (Sound, Option<String>) {
+        match self {
+            BrowserItem::Sound(_, sound) => (sound, None),
+            BrowserItem::File(path) => (Sound::Sample, Some(path)),
+        }
+    }
 }
 
 /// Lets a browser row be dragged out: into the playlist (a new pattern with it) or the rack.
@@ -375,17 +402,10 @@ fn drag_out(resp: &egui::Response, item: impl FnOnce() -> BrowserItem) {
     }
 }
 
-/// The one channel a pattern plays, if it plays exactly one (a pattern made by dropping a sound).
-fn only_channel(b: &Beat, p: &Pattern) -> Option<u64> {
-    let mut it = b.channels.iter().filter(|c| p.plays(c.id));
-    let first = it.next()?.id;
-    it.next().is_none().then_some(first)
-}
-
-/// A place a browser sound can be dropped to swap a channel's sound (`cid`; `None` when the
-/// pattern under the pointer has several instruments). While one is dragged over `r` it pulses
-/// and says what will happen; let go and the swap is made. Returns whether it is dragged over `r`.
-fn swap_drop(ui: &Ui, r: Rect, cid: Option<u64>, actions: &mut Vec<Action>) -> bool {
+/// A place a browser sound can be dropped. While one is dragged over `r` it pulses and shows
+/// `says` (what letting go will do); let go and `drop` makes it happen. Returns whether one is
+/// dragged over `r`.
+fn drop_target(ui: &Ui, r: Rect, says: impl FnOnce(&str) -> String, drop: impl FnOnce(BrowserItem) -> Action, actions: &mut Vec<Action>) -> bool {
     let ctx = ui.ctx();
     let Some(item) = egui::DragAndDrop::payload::<BrowserItem>(ctx) else { return false };
     let Some(pos) = ctx.pointer_latest_pos() else { return false };
@@ -394,31 +414,23 @@ fn swap_drop(ui: &Ui, r: Rect, cid: Option<u64>, actions: &mut Vec<Action>) -> b
     }
     let pulse = 0.5 + 0.5 * (ctx.input(|i| i.time) as f32 * 6.0).sin();
     let painter = ui.painter().with_clip_rect(ui.clip_rect());
-    let text = match cid {
-        Some(_) => {
-            painter.rect_filled(r, CornerRadius::same(6), pal().accent.gamma_multiply(0.15 + 0.2 * pulse));
-            painter.rect_stroke(r.expand(pulse * 2.0), CornerRadius::same(6), Stroke::new(2.0, pal().accent), StrokeKind::Outside);
-            format!("Swap to {}", item.name())
-        }
-        None => {
-            painter.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.5, pal().dim), StrokeKind::Inside);
-            "Several instruments: drop on one in the rack".to_string()
-        }
-    };
-    let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), pal().on_accent);
-    let tag =
-        Rect::from_min_size(pos2(r.right() - galley.size().x - 14.0, r.center().y - galley.size().y / 2.0 - 3.0), galley.size() + vec2(10.0, 6.0));
-    painter.rect_filled(tag, CornerRadius::same(4), if cid.is_some() { pal().accent } else { pal().dim });
-    painter.galley(tag.min + vec2(5.0, 3.0), galley, pal().on_accent);
+    painter.rect_filled(r, CornerRadius::same(6), pal().accent.gamma_multiply(0.15 + 0.2 * pulse));
+    painter.rect_stroke(r.expand(pulse * 2.0), CornerRadius::same(6), Stroke::new(2.0, pal().accent), StrokeKind::Outside);
+    DROP_SAYS.with(|s| *s.borrow_mut() = Some(says(&item.name())));
     ctx.request_repaint();
     SWAP_HOVER.with(|h| h.set(true));
-    if let Some(cid) = cid
-        && ctx.input(|i| i.pointer.any_released())
+    if ctx.input(|i| i.pointer.any_released())
         && let Some(item) = egui::DragAndDrop::take_payload::<BrowserItem>(ctx)
     {
-        actions.push(Action::SwapSound(cid, (*item).clone()));
+        actions.push(drop((*item).clone()));
     }
     true
+}
+
+/// Dropping a browser sound on pattern `p` (its row in the list, or its clip) adds it there.
+fn pattern_drop(ui: &Ui, r: Rect, p: &Pattern, actions: &mut Vec<Action>) -> bool {
+    let pid = p.id;
+    drop_target(ui, r, |name| format!("Add {name} to {}", p.name), |item| Action::AddToPattern(pid, item), actions)
 }
 
 /// Pressing the mouse wheel and dragging moves around a scroll area.
@@ -464,7 +476,8 @@ fn drag_ghost(ctx: &egui::Context) {
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("beat_drag_ghost")));
-    let galley = painter.layout_no_wrap(item.name(), FontId::proportional(13.0), pal().on_accent);
+    let text = DROP_SAYS.with(|s| s.borrow_mut().take()).unwrap_or_else(|| item.name());
+    let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), pal().on_accent);
     let r = Rect::from_min_size(pos + vec2(14.0, 8.0), galley.size() + vec2(20.0, 10.0));
     painter.rect_filled(r, CornerRadius::same(6), pal().accent.gamma_multiply(0.92));
     painter.galley(r.min + vec2(10.0, 5.0), galley, pal().on_accent);
@@ -496,6 +509,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     }
     let ctx = ui.ctx().clone();
     SWAP_HOVER.with(|h| h.set(false));
+    DROP_SAYS.with(|s| *s.borrow_mut() = None);
     let mut view: View = ctx.data_mut(|d| d.get_temp::<View>(view_id())).unwrap_or_default();
     if view.bar_px <= 0.0 {
         view.bar_px = 96.0;
@@ -571,6 +585,13 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
         }
     }
     // A sound just picked is heard once, so you can tell what you got.
+    // A drum dropped on a pattern is written in the rack, so it opens (instruments open the piano roll).
+    if actions
+        .iter()
+        .any(|a| matches!(a, Action::DropOnPatterns(BrowserItem::Sound(_, s)) | Action::AddToPattern(_, BrowserItem::Sound(_, s)) if !s.pitched()))
+    {
+        view.hide_rack = false;
+    }
     let before = actions.iter().any(keys::picks_sound).then(|| cached_beat(app, &ctx)).flatten();
     apply(app, actions);
     let now = cached_beat(app, &ctx);
@@ -805,21 +826,21 @@ pub(crate) fn menu_bar(app: &mut SoundApp, ui: &mut Ui) {
                     ui.menu_button("View", |ui| {
                         ui.label(egui::RichText::new("F5 playlist · F6 rack · F7 piano roll · F8 browser · F9 mixer").color(pal().dim).small());
                         let mut shown = !view.hide_browser;
-                        if ui.checkbox(&mut shown, "Browser").changed() {
+                        if tick_box(ui, &mut shown, "Browser").changed() {
                             view.hide_browser = !shown;
                         }
                         let mut shown = !view.hide_rack;
-                        if ui.checkbox(&mut shown, "Channel rack").changed() {
+                        if tick_box(ui, &mut shown, "Channel rack").changed() {
                             view.hide_rack = !shown;
                         }
                         let mut shown = view.piano.is_some();
-                        if ui.checkbox(&mut shown, "Piano roll").changed()
+                        if tick_box(ui, &mut shown, "Piano roll").changed()
                             && let Some(b) = &beat
                         {
                             toggle_piano(b, &mut view);
                         }
                         let mut shown = view.show_mixer;
-                        if ui.checkbox(&mut shown, "Mixer").changed() {
+                        if tick_box(ui, &mut shown, "Mixer").changed() {
                             view.show_mixer = shown;
                         }
                     });
@@ -988,40 +1009,26 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                 app.engine.push_undo("Select Song for Export", before);
                 let _ = app.dialogs.open_for_command(&app.engine, "file.bounce_mix");
             }
-            Action::DropOnPlaylist(item, lane, bar) => {
-                let before = app.engine.session_arc();
-                let mut cid = 0;
-                let path = match item {
-                    BrowserItem::Sound(name, sound) => {
-                        beat::edit(app.engine.session_mut(), |b| {
-                            cid = new_channel(b, &name, sound);
-                            pattern_for_drop(b, cid, lane, bar);
-                        });
-                        None
-                    }
-                    BrowserItem::File(path) => {
-                        let name = BrowserItem::File(path.clone()).name();
-                        beat::edit(app.engine.session_mut(), |b| {
-                            cid = new_channel(b, &name, Sound::Sample);
-                            pattern_for_drop(b, cid, lane, bar);
-                        });
-                        Some(path)
-                    }
-                };
-                app.engine.push_undo("Add to Playlist", before);
-                if let Some(path) = path
-                    && let Some(t) = beat::load(app.engine.session()).and_then(|b| b.channel(cid).and_then(|c| c.track))
-                {
-                    let _ = app.run("mix.sampler_load", json!({"track": t, "path": path}));
+            Action::DropOnPlaylist(item, lane, bar) => add_dropped(app, item, "Add to Playlist", |b, cid| {
+                if let Some(pid) = pattern_for_drop(b, cid) {
+                    b.place(pid, lane, bar);
+                    b.song_mode = true;
                 }
-                OPEN_PIANO.with(|o| o.set(Some(cid)));
-            }
+            }),
+            Action::DropOnPatterns(item) => add_dropped(app, item, "New Pattern", |b, cid| {
+                pattern_for_drop(b, cid);
+                // It isn't in the song yet, so Play plays the pattern itself.
+                b.song_mode = false;
+            }),
+            Action::AddToPattern(pid, item) => add_dropped(app, item, "Add to Pattern", |b, cid| {
+                if let Some(p) = b.pattern_mut(pid) {
+                    p.include(cid);
+                    b.current = pid;
+                }
+            }),
             Action::SwapSound(cid, item) => {
                 let name = item.name();
-                let (sound, path) = match item {
-                    BrowserItem::Sound(_, sound) => (sound, None),
-                    BrowserItem::File(path) => (Sound::Sample, Some(path)),
-                };
+                let (sound, path) = item.into_sound();
                 let before = app.engine.session_arc();
                 beat::edit(app.engine.session_mut(), |b| {
                     let taken = b.channels.iter().filter(|c| c.id != cid && c.name.starts_with(&name)).count();
@@ -1071,6 +1078,7 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                     beat::edit(app.engine.session_mut(), |b| {
                         new_id = b.new_id();
                         b.channels.push(Channel { id: new_id, name: name.clone(), sound: Sound::Sample, track: None });
+                        b.current_mut().include(new_id);
                     });
                     app.engine.push_undo("Add Sample Channel", before);
                     let track = beat::load(app.engine.session()).and_then(|b| b.channel(new_id).and_then(|c| c.track));
@@ -1161,6 +1169,18 @@ fn pill(ui: &mut Ui, text: &str, on: bool, color: Color32) -> egui::Response {
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, if on { p.on_accent } else { p.text });
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
     resp
+}
+
+/// A checkbox with an outline, so it shows when it is off too.
+fn tick_box(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for s in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            s.bg_stroke = Stroke::new(1.0, pal().dim);
+        }
+        ui.checkbox(on, text)
+    })
+    .inner
 }
 
 fn icon_button(ui: &mut Ui, glyph: &str, on: bool, color: Color32, tip: &str) -> egui::Response {
@@ -1535,7 +1555,7 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
             }
         });
     });
-    ui.label(egui::RichText::new("Drag a sound into the playlist to start a pattern with it, or into the channel rack. Click adds it to the rack; click a sample to hear it.").color(p.dim).small());
+    ui.label(egui::RichText::new("Drag a sound onto a pattern to add it there, or onto Patterns or the playlist to start a new one. Click adds it to the rack; click a sample to hear it.").color(p.dim).small());
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("beat_browser_scroll").auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
         egui::CollapsingHeader::new(egui::RichText::new("Instruments").color(p.text).strong()).id_salt("browse_instruments").default_open(true).show(
@@ -1660,11 +1680,28 @@ fn channel_rack(app: &mut SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, acti
             })
             .response
             .labelled_by(label.id);
+        // A pattern started from one instrument shows just that one, until you ask for the rest.
+        let hidden = b.channels.iter().filter(|c| !p.shows(c.id)).count();
+        if hidden > 0
+            && ui
+                .button(format!("Show all ({hidden} more)"))
+                .on_hover_text("This pattern shows only its own instruments. Show every channel in it")
+                .clicked()
+        {
+            actions.push(Action::Edit(
+                "Show All Channels",
+                Box::new(move |b| {
+                    if let Some(p) = b.pattern_mut(pid) {
+                        p.only = None;
+                    }
+                }),
+            ));
+        }
     });
     ui.add_space(8.0);
     let playing_step = current_step(app, b, &p);
     egui::ScrollArea::both().id_salt("rack_scroll").auto_shrink([false, false]).scroll_source(NO_DRAG_SCROLL).show(ui, |ui| {
-        for c in &b.channels {
+        for c in b.channels.iter().filter(|c| p.shows(c.id)) {
             channel_row(app, ui, b, &p, c, playing_step, view, actions);
             ui.add_space(ROW_GAP);
         }
@@ -1720,7 +1757,8 @@ fn channel_row(
     actions: &mut Vec<Action>,
 ) {
     let row = channel_row_inner(app, ui, b, p, c, playing, view, actions);
-    swap_drop(ui, row, Some(c.id), actions);
+    let cid = c.id;
+    drop_target(ui, row, |name| format!("Swap to {name}"), |item| Action::SwapSound(cid, item), actions);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1993,6 +2031,13 @@ fn delete_channel(b: &mut Beat, id: u64) {
     b.channels.retain(|c| c.id != id);
     for p in &mut b.patterns {
         p.rows.remove(&id);
+        p.notes.remove(&id);
+        if let Some(only) = &mut p.only {
+            only.retain(|c| *c != id);
+            if only.is_empty() {
+                p.only = None;
+            }
+        }
     }
 }
 
@@ -2069,7 +2114,7 @@ fn steps(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playing: Option<usize>
                     }
                 }
                 let mut slide = step.slide;
-                if matches!(c.sound, Sound::Bass808) && ui.checkbox(&mut slide, "Slide into this step").changed() {
+                if matches!(c.sound, Sound::Bass808) && tick_box(ui, &mut slide, "Slide into this step").changed() {
                     actions.push(Action::Edit("Step Slide", Box::new(move |b| b.set_step(pid, cid, i, Step { slide, ..step }))));
                     ui.close();
                 }
@@ -2123,7 +2168,28 @@ fn add_channel_button(ui: &mut Ui, actions: &mut Vec<Action>) {
 }
 
 fn add_channel(b: &mut Beat, name: &str, sound: Sound) {
-    new_channel(b, name, sound);
+    let id = new_channel(b, name, sound);
+    b.current_mut().include(id);
+}
+
+/// Gives something dragged out of the browser a channel, lets `place` put it where it was
+/// dropped (all one Undo step), and opens its piano roll if it plays notes.
+fn add_dropped(app: &mut SoundApp, item: BrowserItem, label: &str, place: impl FnOnce(&mut Beat, u64)) {
+    let before = app.engine.session_arc();
+    let name = item.name();
+    let (sound, path) = item.into_sound();
+    let mut cid = 0;
+    beat::edit(app.engine.session_mut(), |b| {
+        cid = new_channel(b, &name, sound);
+        place(b, cid);
+    });
+    app.engine.push_undo(label, before);
+    if let Some(path) = path
+        && let Some(t) = beat::load(app.engine.session()).and_then(|b| b.channel(cid).and_then(|c| c.track))
+    {
+        let _ = app.run("mix.sampler_load", json!({"track": t, "path": path}));
+    }
+    OPEN_PIANO.with(|o| o.set(Some(cid)));
 }
 
 /// Adds a channel to the rack and returns its id.
@@ -2135,27 +2201,29 @@ fn new_channel(b: &mut Beat, name: &str, sound: Sound) -> u64 {
     id
 }
 
-/// A new pattern for a channel just dropped on the playlist, named after it and placed where it
-/// was dropped. A one-shot sound plays once at its start; an instrument's pattern is left empty
-/// for the piano roll.
-fn pattern_for_drop(b: &mut Beat, cid: u64, lane: u16, bar: u32) {
-    let Some(c) = b.channel(cid).cloned() else { return };
+/// A new pattern with just a channel dropped from the browser, named after it and open for
+/// editing. A one-shot sound plays once at its start; an instrument's pattern is left empty for
+/// the piano roll.
+fn pattern_for_drop(b: &mut Beat, cid: u64) -> Option<u64> {
+    let c = b.channel(cid).cloned()?;
     let pid = b.add_pattern(None);
     if let Some(p) = b.pattern_mut(pid) {
         p.name.clone_from(&c.name);
+        p.only = Some(vec![cid]);
     }
     if !c.sound.pitched() {
         b.set_step(pid, cid, 0, beat::Step { on: true, ..Default::default() });
     }
     b.current = pid;
-    b.place(pid, lane, bar);
-    b.song_mode = true;
+    Some(pid)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Pattern list
 
 fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action>) {
+    let panel = ui.max_rect();
+    let mut on_row = false;
     ui.horizontal(|ui| {
         heading(ui, "Patterns");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2180,7 +2248,9 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
             }
         });
     });
-    ui.label(egui::RichText::new("Click to open it · then click the playlist to place it").color(pal().dim).small());
+    ui.label(
+        egui::RichText::new("Click to open it · then click the playlist to place it · Drop a sound here for a new one").color(pal().dim).small(),
+    );
     ui.add_space(6.0);
     egui::ScrollArea::vertical().id_salt("pattern_list").auto_shrink([false, false]).show(ui, |ui| {
         for p in &b.patterns {
@@ -2231,7 +2301,7 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 FontId::proportional(10.0),
                 pal().dim,
             );
-            swap_drop(ui, resp.rect, only_channel(b, p), actions);
+            on_row |= pattern_drop(ui, resp.rect, p, actions);
             let resp = resp.on_hover_text("Click to edit · Double-click to rename · Right-click for more");
             if resp.clicked() && !on {
                 actions.push(Action::Edit("Select Pattern", Box::new(move |b| b.current = id)));
@@ -2281,7 +2351,16 @@ fn pattern_list(ui: &mut Ui, b: &Beat, view: &mut View, actions: &mut Vec<Action
                 }
             });
         }
+        // Where to let go for a new pattern, while a sound is being dragged.
+        if egui::DragAndDrop::has_payload_of_type::<BrowserItem>(ui.ctx()) {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            ui.painter().rect_stroke(r.shrink(1.0), CornerRadius::same(6), Stroke::new(1.0, pal().accent), StrokeKind::Inside);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "+ New pattern", FontId::proportional(12.0), pal().text);
+        }
     });
+    if !on_row {
+        drop_target(ui, panel, |name| format!("New pattern with {name}"), Action::DropOnPatterns, actions);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2400,8 +2479,20 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             let lane = ((pos.y - rect.top() - RULER_H) / LANE_H).floor();
             (bar, lane)
         };
-        let over_clip = hovered_clip.is_some_and(|(_, r, pattern)| swap_drop(ui, r, b.pattern(pattern).and_then(|p| only_channel(b, p)), actions));
-        if !over_clip {
+        let over_clip = hovered_clip.is_some_and(|(_, r, pattern)| b.pattern(pattern).is_some_and(|p| pattern_drop(ui, r, p, actions)));
+        // Over a track's name: after the last clip on that track.
+        let head = pointer.filter(|p| p.x < head_x + LANE_HEAD_W && p.x >= head_x && p.y > ruler_y + RULER_H && clip_r.contains(*p));
+        if let Some(lane) = head.map(|p| to_cell(p).1).filter(|l| *l >= 0.0 && *l < f32::from(lanes)) {
+            let r = Rect::from_min_size(pos2(head_x, lane_top(lane)), vec2(LANE_HEAD_W, LANE_H)).shrink(2.0);
+            let lane = lane as u16;
+            drop_target(
+                ui,
+                r,
+                |name| format!("Add {name} to Track {}", lane + 1),
+                |item| Action::DropOnPlaylist(item, lane, first_free_bar(b, lane)),
+                actions,
+            );
+        } else if !over_clip {
             playlist_drop(&painter, &resp, pointer.filter(|p| !over_chrome(*p)), rect, view.bar_px, actions);
         }
         // Click or drag along the ruler: the playhead goes there.
@@ -2482,6 +2573,11 @@ fn playlist(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &mu
             actions.push(Action::Edit("Remove Clip", Box::new(move |b| b.remove_placement(id))));
         }
     });
+}
+
+/// The bar after the last clip on a playlist track.
+fn first_free_bar(b: &Beat, lane: u16) -> u32 {
+    b.placements.iter().filter(|pl| pl.lane == lane).map(|pl| pl.bar + b.pattern(pl.pattern).map_or(1, Pattern::bars)).max().unwrap_or(0)
 }
 
 /// Something dragged from the browser over the playlist: shows the cell it will land in, and
@@ -3183,7 +3279,7 @@ fn piano_roll(app: &SoundApp, ui: &mut Ui, b: &Beat, view: &mut View, actions: &
     ui.add_space(4.0);
     piano_toolbar(ui, view);
     if matches!(c.sound, Sound::Bass808) {
-        ui.checkbox(&mut view.slide, "Draw slide notes");
+        tick_box(ui, &mut view.slide, "Draw slide notes");
     }
     ui.add_space(4.0);
     roll_hint(ui, view);
@@ -3286,8 +3382,19 @@ fn piano_toolbar(ui: &mut Ui, view: &mut View) {
             })
             .response
             .on_hover_text("Scale: its notes are tinted in the grid");
-        ui.add_enabled(view.scale.1 != 0, egui::Checkbox::new(&mut view.snap_scale, "Snap to scale"))
-            .on_hover_text("Notes you draw land on the nearest note of the scale");
+        // A lit button that says which it is, so on and off can't be mistaken for each other.
+        let snapping = view.snaps();
+        let snap = ui.add_enabled_ui(view.scale.1 != 0, |ui| {
+            pill(ui, if snapping { "Snap to scale: On" } else { "Snap to scale: Off" }, snapping, pal().accent)
+        });
+        let snap = snap.inner.on_hover_text(if snapping {
+            "Notes you draw land on the nearest note of the scale. Click to draw on any key"
+        } else {
+            "Notes land exactly where you click. Click to keep them in the scale"
+        });
+        if snap.on_disabled_hover_text("Pick a scale first").clicked() {
+            view.snap_scale = !view.snap_scale;
+        }
         let chord_label = ui.label(egui::RichText::new("Chord stamp").color(pal().dim));
         egui::ComboBox::from_id_salt("pr_chord")
             .selected_text(CHORDS[usize::from(view.chord).min(CHORDS.len() - 1)].0)
@@ -3327,9 +3434,10 @@ fn roll_hint(ui: &mut Ui, view: &View) {
     if view.scale.1 != 0 {
         let names: Vec<&str> = scale_steps(view.scale.1).iter().map(|s| NOTE_NAMES[usize::from((view.scale.0 + s) % 12)]).collect();
         lines.push(format!(
-            "{}: {}  \u{2014}  the tinted rows (and keys) are in this key, so notes there sound good together.",
+            "{}: {}  \u{2014}  the tinted rows are in this key. {}",
             scale_name(view.scale),
-            names.join(" \u{00B7} ")
+            names.join(" \u{00B7} "),
+            if view.snap_scale { "Notes you draw snap to them." } else { "You can draw on any row." }
         ));
     }
     if view.chord != 0 {
@@ -3651,7 +3759,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
             && view.note_drag.is_none()
             && let Some(pos) = pointer.filter(|p| in_grid(*p))
         {
-            let key = to_key(pos.y) as u8;
+            let key = view.lands_on(to_key(pos.y) as u8);
             hover_key = Some(key);
             let start = snap(to_tick(pos.x)).max(0);
             for k in chord_keys(key, if view.pr_tool == TOOL_DRAW { view.chord } else { 0 }) {
@@ -3721,7 +3829,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
                     {
                         let step = i64::from(len.max(1));
                         let start = u32::try_from((to_tick(pos.x).max(0) / step) * step).unwrap_or(0);
-                        let key = if view.snap_scale { snap_to_scale(to_key(pos.y) as u8, view.scale) } else { to_key(pos.y) as u8 };
+                        let key = view.lands_on(to_key(pos.y) as u8);
                         let taken = notes.iter().any(|n| n.key == key && n.start <= start && start < n.start + n.len);
                         if !taken {
                             view.keys.strike(c.track, key, 100);
@@ -3901,7 +4009,7 @@ fn draw_tool(
     {
         let start = u32::try_from((g.to_tick(pos.x) / beat::STEP_TICKS) * beat::STEP_TICKS.max(0)).unwrap_or(0);
         let slide = view.slide && matches!(c.sound, Sound::Bass808);
-        let key = if view.snap_scale { snap_to_scale(g.to_key(pos.y) as u8, view.scale) } else { g.to_key(pos.y) as u8 };
+        let key = view.lands_on(g.to_key(pos.y) as u8);
         let keys = chord_keys(key, if slide { 0 } else { view.chord });
         for &k in &keys {
             view.keys.strike(c.track, k, 100);
