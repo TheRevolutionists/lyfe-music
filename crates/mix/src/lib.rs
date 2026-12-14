@@ -150,6 +150,12 @@ pub struct MixEngine {
     pub midi_lost: u64,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
+    /// While `monitor_only`: instruments sound too, without their clips, so that what was playing
+    /// dies away through its effects ([`MixEngine::let_go`]) and keys can be tried out.
+    pub ringing: bool,
+    /// Keys to strike (or let go, velocity 0) in the next block on one track's instrument, whatever
+    /// the track's input: trying out a sound. The audio host clears it after the block.
+    pub keys: Vec<(TrackId, u8, u8)>,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
@@ -192,6 +198,8 @@ impl MixEngine {
             midi_ports: None,
             midi_lost: 0,
             monitor_only: false,
+            ringing: false,
+            keys: Vec::with_capacity(64),
             recording: false,
             metronome: false,
             external: false,
@@ -257,6 +265,22 @@ impl MixEngine {
     /// Channels of the main mix as of the last sync.
     pub fn main_channels(&self) -> usize {
         self.main.len()
+    }
+
+    /// Stop the notes but not the effects: echoes and reverbs die away on their own while the host
+    /// goes on rendering with `monitor_only` and [`MixEngine::ringing`] set.
+    pub fn let_go(&mut self) {
+        for s in self.strips.values_mut() {
+            if let Some(i) = &mut s.instrument {
+                i.plugin.all_notes_off();
+            }
+            s.held.clear();
+            s.chase = true;
+            s.live.clear();
+            for fx in s.clip_fx.values_mut() {
+                fx.reset();
+            }
+        }
     }
 
     /// Reset all plugin state (on stop / seek).
@@ -461,6 +485,8 @@ impl MixEngine {
             ports: self.midi_ports.as_deref(),
             midi_lost: self.midi_lost,
             monitor_only: self.monitor_only,
+            ringing: self.ringing,
+            keys: &self.keys,
             recording: self.recording,
         }
     }

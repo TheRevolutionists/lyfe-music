@@ -6,11 +6,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod aaf;
+pub mod autosave;
 pub mod beat;
 pub mod beat_import;
-pub mod autosave;
 pub mod catalog;
 pub mod catalog_more;
+pub mod channel_fx;
 pub mod clip_group_file;
 pub mod cmd;
 pub mod demo;

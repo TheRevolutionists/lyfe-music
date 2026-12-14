@@ -130,6 +130,19 @@ pub(crate) fn guarded_block(fault: &Fault, shared: &Shared, out: &mut [f32], fil
     }
 }
 
+/// Quieter than this (-80 dB) counts as silence while the sound dies away after a stop.
+const RING_FLOOR: f32 = 1.0e-4;
+
+/// What still sounds while the transport is stopped: echoes and reverb dying away, keys tried out.
+#[derive(Default)]
+pub(crate) struct Ring {
+    /// Keys down.
+    held: u32,
+    /// Session frames of silence so far, and altogether since the last key or stop.
+    quiet: usize,
+    total: usize,
+}
+
 /// State owned by the audio callback.
 pub(crate) struct AudioState {
     rx: Receiver<Cmd>,
@@ -146,6 +159,8 @@ pub(crate) struct AudioState {
     fold: [(f32, f32); MAX_CHANNELS],
     pub(crate) pending_len: usize,
     read: f64,
+    /// Rendering goes on after a stop until this is silent.
+    pub(crate) ring: Option<Ring>,
     pub(crate) device_rate: f64,
     input: Option<Arc<record::InputRing>>,
     recording: bool,
@@ -240,6 +255,7 @@ impl AudioState {
             pending: vec![vec![0.0; BLOCK]; nch],
             pending_len: 0,
             read: 0.0,
+            ring: None,
             device_rate,
             input: None,
             recording: false,
@@ -334,6 +350,7 @@ impl AudioState {
                     self.playing = true;
                     self.pending_len = 0;
                     self.read = 0.0;
+                    self.ring = None;
                     self.mix.reset();
                 }
                 Cmd::Stop => {
@@ -341,14 +358,34 @@ impl AudioState {
                     self.playing = false;
                     self.end = None;
                     self.looped = None;
-                    self.mix.reset();
+                    // The notes stop; their echoes and reverb die away (see `ring`).
+                    self.mix.let_go();
+                    self.ring = Some(Ring::default());
+                    self.unsent.silence();
+                    if let Ok(mut m) = self.shared.meters.try_lock() {
+                        m.silence();
+                    }
                 }
                 Cmd::Locate(at) => {
                     self.midi_stopped = None;
                     self.pos = at;
-                    self.pending_len = 0;
-                    self.read = 0.0;
-                    self.mix.reset();
+                    // Moving the playhead while stopped leaves what still rings alone.
+                    if self.playing || self.ring.is_none() {
+                        self.pending_len = 0;
+                        self.read = 0.0;
+                        self.mix.reset();
+                    }
+                }
+                Cmd::Key(track, note, velocity) => {
+                    if self.mix.keys.len() < self.mix.keys.capacity() {
+                        self.mix.keys.push((track, note, velocity));
+                    }
+                    if !self.playing {
+                        let ring = self.ring.get_or_insert_with(Ring::default);
+                        ring.held = if velocity > 0 { ring.held.saturating_add(1) } else { ring.held.saturating_sub(1) };
+                        ring.quiet = 0;
+                        ring.total = 0;
+                    }
                 }
             }
         }
@@ -632,6 +669,8 @@ impl AudioState {
                     self.midi_stopped = Some(self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
                 }
                 self.playing = false;
+                self.mix.let_go();
+                self.ring = Some(Ring::default());
                 self.end = None;
                 self.shared.playing.store(false, Ordering::Relaxed);
                 n = 0;
@@ -655,10 +694,25 @@ impl AudioState {
         }
         self.due_midi(n);
         self.mix.monitor_only = !self.playing;
+        self.mix.ringing = !self.playing && self.ring.is_some();
         self.mix.recording = self.recording;
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
+        self.mix.keys.clear();
         self.send_garbage();
         self.pending_len = n;
+        if !self.playing
+            && let Some(ring) = &mut self.ring
+        {
+            let loud = self.pending.iter().any(|c| c.iter().take(n).any(|v| v.abs() > RING_FLOOR));
+            ring.quiet = if loud { 0 } else { ring.quiet + n };
+            ring.total += n;
+            let secs = |n: usize| n as f64 / self.session.sample_rate.as_f64();
+            // Long echoes are silent between repeats, so silence only counts after a while.
+            if ring.held == 0 && (secs(ring.quiet) > 2.5 || secs(ring.total) > 30.0) {
+                self.ring = None;
+                self.mix.reset();
+            }
+        }
         self.publish_meters();
         if self.playing {
             self.pos += n as i64;
@@ -749,7 +803,8 @@ impl AudioState {
         let midi_live = self.midi.as_ref().is_some_and(|f| f.connected() > 0)
             && self.session.tracks.iter().any(|t| matches!(t.kind, TrackKind::Instrument | TrackKind::Midi) && midi_thru(t));
         let monitoring = midi_live || (self.input.is_some() && self.session.tracks.iter().any(|t| t.mixer.input_monitor || t.mixer.record_arm));
-        if !self.playing && !monitoring {
+        let heard = |cb: &Self| cb.playing || monitoring || cb.ring.is_some();
+        if !heard(self) {
             self.drop_midi();
             out.iter_mut().for_each(|x| *x = 0.0);
             self.unsent.silence();
@@ -766,7 +821,8 @@ impl AudioState {
         for frame in out.chunks_mut(channels) {
             while self.read >= self.pending_len as f64 {
                 self.read -= self.pending_len as f64;
-                if !self.playing && !monitoring {
+                if !heard(self) {
+                    self.pending_len = 0;
                     break;
                 }
                 self.render_next(quantum);
@@ -776,7 +832,7 @@ impl AudioState {
             }
             let i0 = self.read.floor() as usize;
             let fr = (self.read - i0 as f64) as f32;
-            let sounding = self.playing || monitoring;
+            let sounding = heard(self);
             let nch = self.pending.len();
             let sample = |c: usize| {
                 let ch = self.pending.get(c);

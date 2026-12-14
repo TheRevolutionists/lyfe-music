@@ -144,6 +144,8 @@ enum Cmd {
     },
     Stop,
     Locate(Samples),
+    /// Strike a key of a track's instrument, or let it go (velocity 0).
+    Key(TrackId, u8, u8),
     /// Tracks the latest session no longer has (worked out on the UI thread): their meters go.
     Forget(Vec<TrackId>),
 }
@@ -538,6 +540,13 @@ impl Player {
     pub fn stop(&self) {
         self.shared.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Stop);
+    }
+
+    /// Strike `note` on a track's instrument, or let it go with velocity 0, stopped or playing:
+    /// it sounds through the track's effects and fader, so a sound can be tried out as it will be
+    /// heard in the song.
+    pub fn key(&self, track: TrackId, note: u8, velocity: u8) {
+        let _ = self.tx.send(Cmd::Key(track, note.min(127), velocity.min(127)));
     }
 
     pub fn locate(&self, at: Samples) {

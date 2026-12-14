@@ -58,6 +58,24 @@ UI: `crates/ui-egui/src/beat_window.rs`. Tests: `beat_tests.rs`, `beat_window_te
 - Open **Sample browser**, choose a sample-pack folder, and click a sound to add it to the rack. Open subfolders or use **Up** to navigate. Type, musical key and BPM are inferred from filenames such as `Kick_F#min_145_BPM.wav`. Untagged tempo and key stay blank.
 - (0.23.1) Click **Play** next to a sample to listen before adding it. Click **Stop**, or close the browser, to end the preview. The preview uses its own output stream (`crates/playback/src/preview.rs`) and does not pass through the mixer. Files over 30 MiB are not previewed.
 
+## Instruments that sound real, and effects that work, in 0.32
+
+- Every recorded instrument rebuilt from better recordings (`tools/build_sounds.py`, `tools/sound_dsp.py`): the
+  grand piano has 6 strengths of strike, the sound of its keys and dampers coming up, and true sustain;
+  neighbouring keys match in loudness and tuning; held notes loop without clicks.
+- New: Wurlitzer, Electric Grand, Pianet, Solo Cello, Nylon, Electric and Bass Guitar, Upright Bass, Alto Sax.
+- Playing harder is brighter as well as louder. Room and Width on every instrument; vibrato, tremolo, drive, motor
+  and key noise where the real thing has them.
+- Seven channel effects made for this window (`crates/dsp/src/plugins/fx.rs`): EQ with a DJ filter, Punch,
+  Distortion, Chorus, Delay in time with the song, Reverb (room, studio, hall, plate, cathedral) and Loudness.
+  Each is heard as soon as it is on; echoes, reverb and chorus are
+  added to the instrument instead of turning it down.
+- Turning a knob switches its effect on. Effects go in the right order by themselves
+  (`crates/engine/src/channel_fx.rs`), and the ones from older projects or the full list show their knobs too.
+- A keyboard under the channel settings plays the channel, effects included, without pressing Play; so do the piano
+  roll's keys and notes, and a sound is heard once when you pick it (`beat_keys.rs`).
+- Stop lets echoes and reverb ring out. Pan keeps a stereo sound's width.
+
 ## Click the ruler to play from there, in 0.31.2
 
 - Fixed: clicking the bar numbers above the playlist (or the piano roll) did nothing. A click or drag there now moves the green playhead, and Play starts from that spot.

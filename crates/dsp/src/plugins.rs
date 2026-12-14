@@ -6,6 +6,7 @@ pub mod drums;
 pub mod dynamics;
 pub mod eq;
 pub mod freq_shifter;
+pub mod fx;
 pub mod harmonic;
 pub mod keys;
 pub mod modulation;
@@ -21,6 +22,13 @@ use crate::{Plugin, PluginInfo};
 
 /// Every built-in plugin, in menu order.
 pub(crate) static REGISTRY: &[&PluginInfo] = &[
+    &fx::EASY_EQ_INFO,
+    &fx::PUNCH_INFO,
+    &fx::DRIVE_INFO,
+    &fx::CHORUS_INFO,
+    &fx::DELAY_INFO,
+    &fx::REVERB_INFO,
+    &fx::LOUD_INFO,
     &eq::EQ1_INFO,
     &eq::EQ7_INFO,
     &dynamics::COMP_INFO,
@@ -58,6 +66,9 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
 
 /// Constructs an (unprepared) plugin by id.
 pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
+    if let Some(fx) = fx::create(id) {
+        return Some(fx);
+    }
     Some(match id {
         "eq_1band" => Box::new(eq::Eq1::new()),
         "eq_7band" => Box::new(eq::Eq7::new()),

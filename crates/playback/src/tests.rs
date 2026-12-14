@@ -1926,3 +1926,61 @@ fn a_pass_started_and_ended_by_the_commands_of_one_callback_keeps_what_was_playe
     feed.take_recorded(&mut rec);
     assert!(rec.is_empty(), "{rec:?}");
 }
+
+/// An instrument track without clips, with a long echo on it, and what plays it.
+fn echo_track() -> (AudioState, Sender<Cmd>, TrackId) {
+    let mut s = soundcraft_model::Session::default();
+    let t = s.add_track(soundcraft_model::TrackKind::Instrument, soundcraft_model::ChannelFormat::Stereo, Some("Keys"));
+    let tr = s.track_mut(t).unwrap();
+    tr.instrument = Some(soundcraft_model::Insert::new("subtractive_synth"));
+    let mut echo = soundcraft_model::Insert::new("mod_delay");
+    echo.params.extend([("time".to_string(), 400.0), ("feedback".to_string(), 50.0), ("mix".to_string(), 50.0)]);
+    tr.mixer.inserts[0] = Some(echo);
+    let shared = Arc::new(Shared {
+        position: AtomicI64::new(0),
+        playing: AtomicBool::new(false),
+        speed: AtomicU32::new(1000),
+        meters: Mutex::new(MeterSnapshot::default()),
+    });
+    let (tx, rx) = channel();
+    (AudioState::new(rx, shared, Arc::new(s), 48_000.0, channel().0), tx, t)
+}
+
+/// The loudest sample of the next `ms`.
+fn loudest(st: &mut AudioState, ms: usize) -> f32 {
+    let mut out = vec![0.0f32; 2 * 480];
+    (0..ms / 10).fold(0.0, |m, _| {
+        st.fill(&mut out, 2);
+        out.iter().fold(m, |m, v| m.max(v.abs()))
+    })
+}
+
+#[test]
+fn a_key_tried_out_while_stopped_sounds_through_the_effects_and_then_goes_quiet() {
+    let (mut st, tx, t) = echo_track();
+    assert_eq!(loudest(&mut st, 100), 0.0);
+    tx.send(Cmd::Key(t, 60, 110)).unwrap();
+    assert!(loudest(&mut st, 200) > 0.02, "the key sounds");
+    tx.send(Cmd::Key(t, 60, 0)).unwrap();
+    loudest(&mut st, 1000);
+    assert!(loudest(&mut st, 500) > 0.001, "its echoes go on");
+    loudest(&mut st, 20_000);
+    assert_eq!(loudest(&mut st, 100), 0.0, "and end");
+    assert!(st.ring.is_none(), "nothing is rendered any more");
+}
+
+#[test]
+fn echoes_die_away_after_a_stop_instead_of_being_cut_off() {
+    let (mut st, tx, t) = echo_track();
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    tx.send(Cmd::Key(t, 60, 110)).unwrap();
+    assert!(loudest(&mut st, 300) > 0.02);
+    tx.send(Cmd::Stop).unwrap();
+    // The app puts the playhead back after a stop; that must not cut the echoes either.
+    tx.send(Cmd::Locate(0)).unwrap();
+    loudest(&mut st, 450);
+    assert!(loudest(&mut st, 800) > 0.001, "the echo of the last note is heard");
+    // Playing again starts clean.
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert!(loudest(&mut st, 1000) < 1.0e-5);
+}

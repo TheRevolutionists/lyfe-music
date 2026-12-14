@@ -240,6 +240,10 @@ pub(crate) struct LiveInput<'a> {
     /// Ports whose events were dropped before this block.
     pub(crate) midi_lost: u64,
     pub(crate) monitor_only: bool,
+    /// Stopped, but instruments still sound: what was playing dies away, or keys are tried out.
+    pub(crate) ringing: bool,
+    /// Keys struck (or let go, velocity 0) on one track's instrument in this block.
+    pub(crate) keys: &'a [(TrackId, u8, u8)],
     pub(crate) recording: bool,
 }
 
@@ -391,6 +395,13 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
                 inst.plugin.midi(0, [0xB0, 64, 0]);
             }
         }
+        for &(_, note, velocity) in live.keys.iter().filter(|k| k.0 == t.id) {
+            if velocity > 0 {
+                inst.plugin.note_on(0, note, velocity);
+            } else {
+                inst.plugin.note_off(0, note);
+            }
+        }
         strip.live.set_clip_notes(&strip.held);
         if midi_thru(t) {
             strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
@@ -506,7 +517,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         TrackKind::Audio if live.monitor_only => {}
         // Stopped: only a track that plays live MIDI input sounds (and one that just stopped
         // doing so, to release its notes).
-        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !midi_thru(t) && !strip.live.touched() => {}
+        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !live.ringing && !midi_thru(t) && !strip.live.touched() => {}
         TrackKind::Audio => render_audio_clips(s, t, strip, blk),
         TrackKind::Aux | TrackKind::Folder => {
             input_age = read_aux_bus(t, strip, busses, frames);
@@ -616,6 +627,12 @@ pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert
 /// Sends each stored param (as mapped by `value`) to the plugin when it changed since last time.
 fn apply_values(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, mut value: impl FnMut(&str, f32) -> f32) {
     if slot.applied.len() != ins.params.len() {
+        // A setting that is no longer stored (Undo of its first change) goes back to its default.
+        if !slot.applied.is_empty() && slot.applied.len() > ins.params.len() && !is_third_party(&slot.id) {
+            for pi in slot.plugin.info().params.iter().filter(|pi| !ins.params.contains_key(pi.id)) {
+                slot.plugin.set_param(pi.id, pi.default);
+            }
+        }
         slot.applied = vec![f32::NAN; ins.params.len()];
     }
     for ((k, v), last) in ins.params.iter().zip(slot.applied.iter_mut()) {

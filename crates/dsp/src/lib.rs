@@ -22,6 +22,7 @@ pub mod pan;
 mod params;
 pub mod pitch_detect;
 pub mod plugins;
+mod space;
 pub mod spectrum;
 mod util;
 

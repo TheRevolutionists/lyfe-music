@@ -621,6 +621,12 @@ fn shots() {
     h.hover_at(area.center() + vec2(120.0, 40.0));
     h.run_steps(4);
     h.render().unwrap().save(dir.join("beat-piano.png")).unwrap();
+    for (width, id) in [(1600.0, "lyfe_inst_grand_piano"), (1280.0, "lyfe_inst_electric_guitar")] {
+        let (mut h, _, t) = instrument_settings(width, id);
+        apply(h.state_mut(), vec![Action::Fx(t, FxChange::On(&fx::QUICK_FX[5])), Action::Fx(t, FxChange::On(&fx::QUICK_FX[0])), Action::EndStroke]);
+        h.run_steps(6);
+        h.render().unwrap().save(dir.join(format!("beat-settings-{width}.png"))).unwrap();
+    }
 }
 
 #[test]
@@ -781,4 +787,167 @@ fn a_drum_channels_settings_show_only_its_own_drums_knobs() {
     // The kick's window is narrow: one small section of drum knobs, not ten.
     let (_, kick_r) = settings_rect(1600.0, |c| c.sound == kick);
     assert!(kick_r.width() < 1100.0, "{kick_r:?}");
+}
+
+/// A channel with a recorded instrument, its settings open.
+fn instrument_settings(width: f32, id: &str) -> (Harness<'static, SoundApp>, u64, TrackId) {
+    let mut h = harness_sized(width);
+    close_rack(&mut h);
+    let id = id.to_string();
+    apply(h.state_mut(), vec![Action::Edit("Add Channel", Box::new(move |b| add_channel(b, "Test", Sound::Instrument { id, note: None })))]);
+    h.run_steps(2);
+    let c = beat(&h).channels.last().unwrap().clone();
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.settings = Some(c.id);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(6);
+    (h, c.id, TrackId(c.track.unwrap()))
+}
+
+fn chain(h: &Harness<'_, SoundApp>, t: TrackId) -> Vec<(String, bool)> {
+    h.state().engine.session().track(t).unwrap().mixer.inserts.iter().flatten().map(|i| (i.plugin.clone(), !i.bypass)).collect()
+}
+
+#[test]
+fn turning_an_effects_knob_switches_it_on_in_one_undo_step() {
+    let (mut h, _, t) = instrument_settings(1600.0, "lyfe_inst_grand_piano");
+    assert!(chain(&h, t).is_empty());
+    let reverb = &fx::QUICK_FX[5];
+    for v in [40.0, 50.0, 60.0] {
+        apply(h.state_mut(), vec![Action::Fx(t, FxChange::Turn(reverb, "amount".into(), v))]);
+    }
+    apply(h.state_mut(), vec![Action::EndStroke]);
+    assert_eq!(chain(&h, t), [("lyfe_reverb".to_string(), true)]);
+    let amount = |h: &Harness<'_, SoundApp>| h.state().engine.session().track(t).unwrap().mixer.inserts[0].as_ref().unwrap().params["amount"];
+    assert_eq!(amount(&h), 60.0);
+    // Off, then its knob turned again: on.
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Bypass(0, true))]);
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Turn(reverb, "amount".into(), 20.0)), Action::EndStroke]);
+    assert_eq!(chain(&h, t), [("lyfe_reverb".to_string(), true)]);
+    for _ in 0..3 {
+        let _ = h.state_mut().run("edit.undo", json!({}));
+    }
+    assert!(chain(&h, t).is_empty(), "three undos: the turn, the switch off, the first drag");
+}
+
+#[test]
+fn clicking_each_effects_name_switches_it_on_and_off() {
+    let (mut h, _, t) = instrument_settings(1600.0, "lyfe_inst_grand_piano");
+    // From the last to the first: they still end up in the order sound goes through them.
+    for q in fx::QUICK_FX.iter().rev() {
+        let name = q.title.to_uppercase();
+        h.get_by_label(&name).scroll_to_me();
+        h.run_steps(8);
+        let at = h.get_by_label(&name).rect().center();
+        press(&mut h, at, egui::PointerButton::Primary);
+        assert!(chain(&h, t).contains(&(q.plugin.to_string(), true)), "{name} is on: {:?}", chain(&h, t));
+    }
+    let on: Vec<String> = chain(&h, t).into_iter().map(|c| c.0).collect();
+    assert_eq!(on, soundcraft_engine::channel_fx::CHAIN);
+    let at = h.get_by_label("EQ").rect().center();
+    press(&mut h, at, egui::PointerButton::Primary);
+    assert_eq!(chain(&h, t)[0], ("lyfe_eq".to_string(), false));
+}
+
+#[test]
+fn effects_from_older_projects_show_their_controls_too() {
+    let (mut h, _, t) = instrument_settings(1600.0, "lyfe_inst_grand_piano");
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::Add(0, "room_reverb"))]);
+    h.run_steps(3);
+    let name = soundcraft_dsp::plugin_info("room_reverb").unwrap().name.to_uppercase();
+    assert!(h.query_by_label(&name).is_some(), "{name}");
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::AddInOrder("flanger")), Action::EndStroke]);
+    let on: Vec<String> = chain(&h, t).into_iter().map(|c| c.0).collect();
+    assert_eq!(on, ["flanger", "room_reverb"], "added where it belongs");
+}
+
+#[test]
+fn the_keyboard_under_the_settings_plays_the_channel() {
+    let (mut h, _, t) = instrument_settings(1600.0, "lyfe_inst_grand_piano");
+    let r = h.ctx.data(|d| d.get_temp::<Rect>(keys::rect_id())).expect("keyboard shown");
+    let sent = |h: &Harness<'_, SoundApp>| view(h).keys.sent;
+    // The first key is a C, two octaves under the middle one; its lower edge is loud.
+    h.hover_at(pos2(r.left() + 4.0, r.bottom() - 3.0));
+    h.step();
+    let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(press(pos2(r.left() + 4.0, r.bottom() - 3.0), true));
+    h.run_steps(3);
+    let now = sent(&h);
+    assert_eq!(now.len(), 1, "struck once, and held: {now:?}");
+    assert_eq!((now[0].0, now[0].1), (t.0, 48));
+    assert!(now[0].2 > 110);
+    // Sliding along plays the next keys; letting go stops them.
+    h.hover_at(pos2(r.left() + 30.0, r.bottom() - 3.0));
+    h.run_steps(2);
+    h.event(press(pos2(r.left() + 30.0, r.bottom() - 3.0), false));
+    h.run_steps(20);
+    let tail: Vec<(u8, bool)> = sent(&h).iter().map(|s| (s.1, s.2 > 0)).collect();
+    assert_eq!(tail, [(48, true), (50, true), (48, false), (50, false)], "each for a moment at least");
+}
+
+#[test]
+fn a_sound_just_picked_is_heard_once() {
+    let mut h = harness();
+    let before = beat(&h).channels.len();
+    // Picked the way the menus do it: an action among the frame's.
+    let synth = beat(&h).channels.iter().find(|c| matches!(c.sound, Sound::Synth { .. })).unwrap().clone();
+    let old: Vec<(u64, Sound)> = beat(&h).channels.into_iter().map(|c| (c.id, c.sound)).collect();
+    apply(h.state_mut(), vec![Action::SwapSound(synth.id, BrowserItem::Sound("808 Bass".into(), Sound::Bass808))]);
+    let id = keys::changed(&old, &beat(&h)).expect("one channel changed");
+    assert_eq!(id, synth.id);
+    h.ctx.data_mut(|d| {
+        let mut v: View = d.get_temp(view_id()).unwrap();
+        v.keys.hear(id, 0.0);
+        d.insert_temp(view_id(), v);
+    });
+    h.run_steps(60);
+    let sent: Vec<(u8, bool)> = view(&h).keys.sent.iter().map(|s| (s.1, s.2 > 0)).collect();
+    assert_eq!(sent, [(36, true), (36, false)]);
+    assert_eq!(beat(&h).channels.len(), before);
+}
+
+#[test]
+fn piano_roll_keys_and_drawn_notes_are_heard() {
+    let mut h = harness_sized(1600.0);
+    piano_with_a_note(&mut h, 100);
+    let r = h.ctx.data(|d| d.get_temp::<Rect>(piano_rect_id())).unwrap();
+    press(&mut h, pos2(r.left() + 20.0, r.center().y), egui::PointerButton::Primary);
+    h.run_steps(20);
+    let sent = view(&h).keys.sent;
+    assert!(sent.len() >= 2 && sent[0].2 > 0 && sent.last().unwrap().2 == 0, "the key sounds while pressed: {sent:?}");
+}
+
+#[test]
+fn panning_a_stereo_channel_keeps_both_its_sides() {
+    let (mut h, _, t) = instrument_settings(1600.0, "lyfe_inst_grand_piano");
+    let pan = |h: &Harness<'_, SoundApp>| h.state().engine.session().track(t).unwrap().mixer.pan.to_vec();
+    assert_eq!(pan(&h), [-1.0, 1.0]);
+    assert_eq!(pan_of(&pan(&h)), 0.0, "a new channel shows as centred");
+    for (p, sides) in [(0.5, [0.0, 1.0]), (-0.5, [-1.0, 0.0]), (1.0, [1.0, 1.0]), (0.0, [-1.0, 1.0])] {
+        apply(h.state_mut(), vec![Action::Mixer(t, MixerChange::Pan(p)), Action::EndStroke]);
+        assert_eq!(pan(&h), sides);
+        assert_eq!(pan_of(&pan(&h)), p);
+    }
+}
+
+#[test]
+fn clicking_a_sound_in_the_list_switches_to_it() {
+    let (mut h, id, t) = instrument_settings(1600.0, "lyfe_inst_grand_piano");
+    let sound = |h: &Harness<'_, SoundApp>| beat(h).channel(id).unwrap().sound.plugin();
+    // With an effect on and the keyboard used first, as you would.
+    apply(h.state_mut(), vec![Action::Fx(t, FxChange::On(&fx::QUICK_FX[4])), Action::EndStroke]);
+    let keys = h.ctx.data(|d| d.get_temp::<Rect>(keys::rect_id())).unwrap();
+    press(&mut h, keys.center_bottom() - vec2(0.0, 4.0), egui::PointerButton::Primary);
+    for (name, plugin) in [("Upright Piano", "lyfe_inst_upright_piano"), ("Wurlitzer", "lyfe_inst_wurlitzer")] {
+        let at = h.get_by_label(name).rect().center();
+        press(&mut h, at, egui::PointerButton::Primary);
+        assert_eq!(sound(&h), plugin);
+    }
 }

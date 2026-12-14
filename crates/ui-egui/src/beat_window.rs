@@ -8,6 +8,8 @@
 
 #[path = "beat_fx.rs"]
 mod fx;
+#[path = "beat_keys.rs"]
+mod keys;
 #[path = "beat_samples.rs"]
 mod samples;
 use fx::FxChange;
@@ -252,6 +254,8 @@ struct View {
     /// Piano roll: where a Ctrl+drag selection box started.
     pr_box: Option<Pos2>,
     browser: samples::Browser,
+    /// Notes being tried out.
+    keys: keys::Keys,
     /// Panels the user closed with the top-bar toggles.
     hide_browser: bool,
     /// The channel rack window (open at start, like a pattern DAW's).
@@ -566,8 +570,18 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
             actions.push(Action::EndStroke);
         }
     }
-    ctx.data_mut(|d| d.insert_temp(view_id(), view));
+    // A sound just picked is heard once, so you can tell what you got.
+    let before = actions.iter().any(keys::picks_sound).then(|| cached_beat(app, &ctx)).flatten();
     apply(app, actions);
+    let now = cached_beat(app, &ctx);
+    if let (Some(before), Some(after)) = (before, &now) {
+        let before: Vec<(u64, Sound)> = before.channels.into_iter().map(|c| (c.id, c.sound)).collect();
+        if let Some(id) = keys::changed(&before, after) {
+            view.keys.hear(id, ctx.input(|i| i.time));
+        }
+    }
+    view.keys.send(app, &ctx, now.as_ref());
+    ctx.data_mut(|d| d.insert_temp(view_id(), view));
 }
 
 /// The channel rack, piano roll and mixer: windows over the playlist that open when you click
@@ -629,13 +643,15 @@ fn panel_windows(app: &mut SoundApp, ctx: &egui::Context, area: Rect, b: &Beat, 
     }
     if let Some(c) = view.settings.and_then(|id| b.channel(id)).cloned() {
         let mut open = true;
-        egui::Window::new(format!("{}  \u{00B7}  {}", c.name, sound_title(&c.sound)))
+        let sound = sound_title(&c.sound);
+        let title = if c.name == sound { sound } else { format!("{}  \u{00B7}  {sound}", c.name) };
+        egui::Window::new(title)
             .id(egui::Id::unique("beat_channel_settings"))
             .open(&mut open)
             .frame(frame)
             .constrain_to(area)
-            .default_pos(area.min + vec2(90.0, 60.0))
-            .default_size(vec2((area.width() * 0.7).clamp(520.0, 1100.0).min(area.width() - 40.0), (area.height() * 0.62).clamp(380.0, 640.0)))
+            .default_pos(area.min + vec2(90.0, 30.0))
+            .default_size(vec2((area.width() * 0.78).clamp(520.0, 1240.0).min(area.width() - 40.0), (area.height() * 0.84).clamp(380.0, 860.0)))
             .max_width(area.width() - 20.0)
             .collapsible(false)
             .resizable(true)
@@ -933,7 +949,7 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                 if let Some(tr) = app.engine.session_mut().track_mut(t) {
                     match change {
                         MixerChange::Volume(db) => tr.mixer.volume_db = db,
-                        MixerChange::Pan(p) => tr.mixer.pan.iter_mut().for_each(|x| *x = p),
+                        MixerChange::Pan(p) => set_pan(&mut tr.mixer.pan, p),
                         MixerChange::Mute(m) => tr.mixer.mute = m,
                         MixerChange::Solo(s) => tr.mixer.solo = s,
                     }
@@ -1064,6 +1080,21 @@ fn apply(app: &mut SoundApp, actions: Vec<Action>) {
                 }
             }
         }
+    }
+}
+
+/// Where a track sits between left (-1) and right (1). A stereo track has a panner for each side,
+/// fully apart in the middle.
+fn pan_of(pan: &[f32]) -> f32 {
+    if pan.is_empty() { 0.0 } else { pan.iter().sum::<f32>() / pan.len() as f32 }
+}
+
+/// Moves a track to `p`. A stereo sound keeps its width: the far side comes over to the near one,
+/// instead of both folding into one spot.
+fn set_pan(pan: &mut [f32], p: f32) {
+    match pan {
+        [left, right] => (*left, *right) = ((2.0 * p - 1.0).max(-1.0), (2.0 * p + 1.0).min(1.0)),
+        _ => pan.iter_mut().for_each(|x| *x = p),
     }
 }
 
@@ -1387,10 +1418,6 @@ fn browser_row(ui: &mut Ui, name: &str, tag: &str, dot: Color32) -> egui::Respon
     resp
 }
 
-/// The synthesized Lyfe Keys sounds still offered: (channel name, browser tag, model, tooltip).
-/// Its piano and violin models gave way to the recorded instruments; old projects keep them.
-const KEYS_SOUNDS: &[(&str, &str, u8, &str)] = &[("Nylon Guitar", "guitar", 3, "A soft, plucked classical guitar (synthesized)")];
-
 /// The recorded acoustic drum kit's plugin and its pieces: (channel name, General MIDI note).
 const KIT: &str = "lyfe_inst_drum_kit";
 const KIT_PIECES: &[(&str, u8)] = &[
@@ -1435,7 +1462,7 @@ fn instrument_families() -> Vec<(&'static str, Vec<(&'static str, &'static str)>
     out
 }
 
-/// Submenus of every recorded instrument, the acoustic drum kit and the synth guitar. Returns
+/// Submenus of every recorded instrument and the acoustic drum kit. Returns
 /// the channel name and sound picked.
 fn instrument_menus(ui: &mut Ui) -> Option<(&'static str, Sound)> {
     let mut picked = None;
@@ -1457,12 +1484,6 @@ fn instrument_menus(ui: &mut Ui) -> Option<(&'static str, Sound)> {
             }
         }
     });
-    for &(name, _, model, tip) in KEYS_SOUNDS {
-        if ui.button(name).on_hover_text(tip).clicked() {
-            picked = Some((name, Sound::Keys { model }));
-            ui.close();
-        }
-    }
     picked
 }
 
@@ -1473,7 +1494,9 @@ fn sound_title(sound: &Sound) -> String {
         Sound::Sample => "Sampler".to_string(),
         Sound::Bass808 => "808 Bass".to_string(),
         Sound::Synth { .. } => "Synth".to_string(),
-        Sound::Keys { model } => KEYS_SOUNDS.iter().find(|k| k.2 == *model).map_or("Lyfe Keys", |k| k.0).to_string(),
+        // Only in projects from before the recorded instruments.
+        Sound::Keys { model: 3 } => "Synth Guitar".to_string(),
+        Sound::Keys { .. } => "Lyfe Keys".to_string(),
         Sound::Instrument { id, .. } => soundcraft_dsp::plugin_info(id).map_or("Instrument", |i| i.name).to_string(),
     }
 }
@@ -1495,6 +1518,7 @@ fn sound_tag(sound: &Sound) -> &'static str {
             Some("Brass") => "BRS",
             Some("Woodwinds") => "WND",
             Some("Plucked") => "PLK",
+            Some("Guitars & Bass") => "GTR",
             _ => "MAL",
         },
     }
@@ -1522,13 +1546,6 @@ fn browser(app: &mut SoundApp, ui: &mut Ui, view: &mut View, actions: &mut Vec<A
                     drag_out(&row, || BrowserItem::Sound(name.to_string(), Sound::Drum { note }));
                     if row.clicked() {
                         actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Drum { note }))));
-                    }
-                }
-                for &(name, tag, model, tip) in KEYS_SOUNDS {
-                    let row = browser_row(ui, name, tag, p.accent2).on_hover_text(tip);
-                    drag_out(&row, || BrowserItem::Sound(name.to_string(), Sound::Keys { model }));
-                    if row.clicked() {
-                        actions.push(Action::Edit("Add Channel", Box::new(move |b| add_channel(b, name, Sound::Keys { model }))));
                     }
                 }
                 for (family, items) in instrument_families() {
@@ -1744,7 +1761,7 @@ fn channel_row_inner(
         }
         // Pan and volume knobs.
         if let (Some(t), Some(m)) = (track, &mixer) {
-            let pan = m.pan.first().copied().unwrap_or(0.0);
+            let pan = pan_of(&m.pan);
             if let Some(v) = knob(ui, pan, -1.0, 1.0, 0.0, "Pan", |v| format!("Pan {:+.0}", v * 100.0)) {
                 actions.push(Action::Mixer(t, MixerChange::Pan(v)));
             }
@@ -2673,7 +2690,7 @@ fn strip(app: &SoundApp, ui: &mut Ui, t: TrackId, name: &str, color: Color32, mi
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 ui.add_space(10.0);
-                let pan = mixer.pan.first().copied().unwrap_or(0.0);
+                let pan = pan_of(&mixer.pan);
                 if let Some(v) = knob(ui, pan, -1.0, 1.0, 0.0, "Pan", |v| format!("Pan {:+.0}", v * 100.0)) {
                     actions.push(Action::Mixer(t, MixerChange::Pan(v)));
                 }
@@ -3665,6 +3682,23 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
             actions.push(Action::LocateTick(base + tick));
         }
         let in_ruler = origin.is_some_and(|o| o.y < ruler_bottom);
+        // The keys down the side play (harder toward their tip), and so does a note while it is
+        // held or moved.
+        if (resp.is_pointer_button_down_on() || resp.clicked())
+            && !in_ruler
+            && let (Some(o), Some(pos)) = (origin, pointer)
+        {
+            let on_note = || note_rects.iter().position(|r| r.contains(o)).and_then(|i| notes.get(i)).copied();
+            if o.x < keys_right {
+                let tip = ((pos.x - keys_x) / PR_KEYS_W).clamp(0.0, 1.0);
+                view.keys.hold(c.track, to_key(pos.y) as u8, (50.0 + 65.0 * tip) as u8);
+            } else if view.pr_tool != TOOL_DELETE
+                && view.pr_box.is_none()
+                && let Some(n) = dragged.map(|d| d.2).or_else(on_note)
+            {
+                view.keys.hold(c.track, n.key, n.vel.max(1));
+            }
+        }
         // Interaction.
         if let Some((_, edge)) = hovered {
             ui.ctx().set_cursor_icon(match view.pr_tool {
@@ -3690,6 +3724,7 @@ fn piano_grid(ui: &mut Ui, b: &Beat, p: &Pattern, c: &Channel, playhead: Option<
                         let key = if view.snap_scale { snap_to_scale(to_key(pos.y) as u8, view.scale) } else { to_key(pos.y) as u8 };
                         let taken = notes.iter().any(|n| n.key == key && n.start <= start && start < n.start + n.len);
                         if !taken {
+                            view.keys.strike(c.track, key, 100);
                             actions.push(Action::Stroke(
                                 "Paint Notes",
                                 Box::new(move |b| {
@@ -3868,6 +3903,9 @@ fn draw_tool(
         let slide = view.slide && matches!(c.sound, Sound::Bass808);
         let key = if view.snap_scale { snap_to_scale(g.to_key(pos.y) as u8, view.scale) } else { g.to_key(pos.y) as u8 };
         let keys = chord_keys(key, if slide { 0 } else { view.chord });
+        for &k in &keys {
+            view.keys.strike(c.track, k, 100);
+        }
         actions.push(Action::Edit(
             "Draw Note",
             Box::new(move |b| {

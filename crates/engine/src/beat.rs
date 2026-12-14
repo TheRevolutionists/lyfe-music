@@ -103,6 +103,8 @@ impl Sound {
             Sound::Synth { root } => *root,
             Sound::Keys { .. } => 60,
             Sound::Instrument { note: Some(n), .. } => return *n,
+            // Basses start where a bass plays.
+            Sound::Instrument { id, .. } if matches!(id.as_str(), "lyfe_inst_bass_guitar" | "lyfe_inst_upright_bass") => 36,
             Sound::Instrument { .. } => 60,
         };
         (i16::from(base) + i16::from(pitch)).clamp(0, 127) as u8
